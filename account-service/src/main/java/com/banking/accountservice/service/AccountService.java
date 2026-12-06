@@ -94,6 +94,20 @@ public class AccountService {
         log.info("Balance updated. new balance: {}", account.getBalance());
     }
 
+    /**
+     * credit balance by transaction ms via kafka
+     * @param accountNumber
+     * @param amount
+     */
+    public void creditBalance(String accountNumber, BigDecimal amount){
+        log.info(" Creaditing {} to account {}", amount, accountNumber);
+        Account account = accountRepository.findByAccountNumber(accountNumber)
+                .orElseThrow(() -> new RuntimeException("Account not found for accountNumber: " + accountNumber));
+        account.setBalance(account.getBalance().add(amount));
+        accountRepository.save(account);
+        log.info("Balance credited successfully. New Balance: {}" , account.getBalance());
+    }
+
     //generate unique 12 digit number
     private String generateAccountNumber(){
         String accountNumber;
