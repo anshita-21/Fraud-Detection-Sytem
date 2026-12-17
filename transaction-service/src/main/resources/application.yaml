@@ -1,3 +1,62 @@
+#application.yml is a centralized configuration file used by Spring Boot to configure application properties
 spring:
   application:
     name: transaction-service
+  datasource:
+    url: jdbc:mysql://localhost:3306/transaction_db?createDatabaseIfNotExist=true
+    username: root
+    password: root
+    driver-class-name: com.mysql.cj.jdbc.Driver
+
+  #       1. JPA (Java Persistence API)
+  #- JPA is a specification (set of rules/interfaces).
+  #- It defines how Java objects should be mapped to database tables.
+  #- It provides annotations such as @Entity, @Id, @OneToMany, etc.
+  #- JPA itself is not an implementation.
+  #       2. Hibernate
+  #- Hibernate is an implementation of JPA.
+  #- It provides the actual functionality to execute database operations.
+  #- It converts Java objects into SQL operations and vice versa.
+  #- It handles ORM (Object Relational Mapping).
+  jpa: 
+    hibernate:
+      ddl-auto: update
+    show-sql: true
+    properties: 
+      hibernate:
+        dialect: org.hibernate.dialect.MySQLDialect
+  kafka:
+    bootstrap-servers: localhost:9092
+    consumer:
+      group-id: account-server-group
+      auto-offset-reset: earliest
+      key-deserializer: org.apache.kafka.common.serialization.StringDeserializer
+      value-deserializer: org.springframework.kafka.support.serializer.JsonDeserializer
+      properties:
+        spring:
+          json:
+            trusted:
+              packages: "*"
+            use:
+              type:
+                headers: false
+            value:
+              default:
+                type: java.util.HashMap
+    producer:
+      key-serializer: org.apache.kafka.common.serialization.StringSerializer
+      value-serializer: org.springframework.kafka.support.serializer.JsonSerializer
+
+server:
+  port: 8082
+  
+accounr:
+  service:
+    url: http://localhost:8081
+
+#acctuator property
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health, info
