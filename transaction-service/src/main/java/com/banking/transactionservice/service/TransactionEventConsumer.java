@@ -6,6 +6,7 @@ import com.banking.transactionservice.repository.TransactionRepository;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.data.redis.core.RedisTemplate;
+import org.springframework.kafka.annotation.KafkaListener;
 import org.springframework.kafka.core.KafkaTemplate;
 import org.springframework.messaging.handler.annotation.Payload;
 import org.springframework.stereotype.Service;
@@ -35,6 +36,7 @@ public class TransactionEventConsumer {
      * we are only verifying when the transaction is in processing (or else it is completed or flagged)
      * @param payload
      */
+    @KafkaListener(topics = "verification.required")
     public void consumeVerificationRequired(@Payload Map<String, Object> payload) {
         try {
             String transactionId = (String) payload.get("transactionId");
@@ -53,7 +55,8 @@ public class TransactionEventConsumer {
             }
             // if processing generate 6 digit otp
             String otp = String.format("%06d", (int) (Math.random() * 900000) + 100000);
-            //store otp in redis -  expire in 5 mins
+            
+            //store otp in redis -  expire in 5 mins ( stored in redis so that we can compare it with user enters)
             String otpKey = "verification:otp" + transactionId;
             redisTemplate.opsForValue().set(otpKey, otp, OTP_EXPIRY_MINUTE, TimeUnit.MINUTES);
             //update status from processing to pending verification
