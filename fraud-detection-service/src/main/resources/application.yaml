@@ -1,3 +1,11 @@
-spring:
-  application:
-    name: fraud-detection-service
+#spring:
+#  application:
+#    name: fraud-detection-service
+#
+#account:
+#  service:
+#    url: http://localhost:8081
+fraud:
+  max-transactions-per-minute: 5
+  suspicious-amount-multiplier: 5 #sus amount is 5 times of avg
+  max-balance-percentage: 0.90

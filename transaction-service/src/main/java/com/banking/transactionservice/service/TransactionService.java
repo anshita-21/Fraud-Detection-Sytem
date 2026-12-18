@@ -79,6 +79,7 @@ public class TransactionService {
 
         // user initiated a transaction, and through this kafka template we will publish this
         // event to fraud detection service.
+        // it will go FDS ->service ->FraudDetectionEventConsumer
         kafkaTemplate.send(TRANSACTION_INITIATED_TOPIC, savedTransaction.getId(), event);
         log.info("SAGA step 2 - transaction initiated event published : {}", savedTransaction.getId());
         
