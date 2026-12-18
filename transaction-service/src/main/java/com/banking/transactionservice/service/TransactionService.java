@@ -197,6 +197,17 @@ public class TransactionService {
         kafkaTemplate.send(TRANSACTION_COMPLETED_TOPIC, transaction.getId(), completedEvent);
         log.info("completed transaction completed - transaction: {}", transaction.getId());
     }
+    
+    public void processCleanResult(String transactionId) {
+        Transaction transaction = transactionRepository.findById(transactionId)
+                .orElseThrow(() -> new RuntimeException("Transaction not found: " + transactionId));
+        
+        //idempotency guard
+        if(transaction.getStatus() == TransactionStatus.PROCESSING){
+            log.warn("Transaction {} not processing - skipping", transactionId);
+        }
+        completeTransaction(transaction);
+    }
 
     private TransactionResponse mapToResponse(Transaction transaction){
         TransactionResponse response = new TransactionResponse();
