@@ -5,7 +5,7 @@ import com.banking.frauddetectionservice.model.FraudCheckResult;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Value;
-import org.springframework.data.redis.core.RedisTemplate;
+import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.kafka.core.KafkaTemplate;
 import org.springframework.stereotype.Service;
 
@@ -22,8 +22,8 @@ public class FraudDetectionService {
 
     private final AccountServiceClient accountServiceClient;
     private final KafkaTemplate<String, Object> kafkaTemplate;
-    private final RedisTemplate<String, Object> redisTemplate;
-    
+    private final StringRedisTemplate redisTemplate;
+
     // all below 3 these config are stored in application.yml file
     @Value(("${fraud.max-transactions-per-minute}"))
     private int maxTransactionsPerMinute;
@@ -127,14 +127,14 @@ public class FraudDetectionService {
 
     private boolean isAmountSuspicious(String accountNumber, BigDecimal amount) {
         String avgKey = "fraud:avg_amount" + accountNumber;
-        String avgStr = redisTemplate.opsForValue().get(avgKey);
+        String avgValue = redisTemplate.opsForValue().get(avgKey);
 
-        if(avgStr == null){
+        if(avgValue == null){
             redisTemplate.opsForValue().set(avgKey, amount.toString());
             return false;
         }
         
-        BigDecimal avgAmount = new BigDecimal(avgStr);
+        BigDecimal avgAmount = new BigDecimal(avgValue);
         BigDecimal threshold = avgAmount.multiply(BigDecimal.valueOf(suspiciousAmountMultiplier));
 
         //update running avg

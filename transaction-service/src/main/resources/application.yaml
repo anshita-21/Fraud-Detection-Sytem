@@ -2,14 +2,14 @@
 spring:
   application:
     name: transaction-service
-    data:
-      redis:
-        host: localhost
-        port: 6379
+  data:
+    redis:
+      host: localhost
+      port: 6379
   datasource:
-    url: jdbc:mysql://localhost:3306/transaction_db?createDatabaseIfNotExist=true
-    username: root
-    password: root
+    url: jdbc:mysql://127.0.0.1:3306/transaction_db?createDatabaseIfNotExist=true&allowPublicKeyRetrieval=true&useSSL=false
+    username: fds_app
+    password: Cookie@22
     driver-class-name: com.mysql.cj.jdbc.Driver
 
   #       1. JPA (Java Persistence API)
@@ -32,7 +32,7 @@ spring:
   kafka:
     bootstrap-servers: localhost:9092
     consumer:
-      group-id: account-server-group
+      group-id: transaction-service-group
       auto-offset-reset: earliest
       key-deserializer: org.apache.kafka.common.serialization.StringDeserializer
       value-deserializer: org.springframework.kafka.support.serializer.JsonDeserializer
