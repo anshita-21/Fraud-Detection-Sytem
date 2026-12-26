@@ -18,7 +18,7 @@ import java.time.LocalDateTime;
 public class Payment {
     @Id
     @GeneratedValue(strategy = GenerationType.UUID)
-    private String id;,
+    private String id;
 
     private String razorpayOrderId;
     private String razorpayPaymentId;
