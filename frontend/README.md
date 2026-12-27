@@ -1,7 +1,7 @@
 # Banking API console
 
 A local developer console for the banking backend in this repository. It has a form for each of the 12 REST
-endpoints, service health checks, a guided transfer, and a list of known backend issues.
+endpoints, service health checks, a guided transfer, and a list of known limitations.
 
 Development use only. The backend has no authentication, so keep the console on loopback.
 
@@ -49,10 +49,20 @@ The account and transaction services do not allow browser requests from another 
 - The proxy only exists in `npm run dev` and `npm run preview`. Hosting `dist/` elsewhere will not work.
 - It removes `Origin`, `Referer` and `Cookie`, and refuses requests made by other websites.
 
+## Things to know
+
+- **Deduct and credit** are internal steps that the gateway does not route. The console always sends them to the
+  account service, whichever route is selected.
+- **OTPs** are read from the notification service's log. A transfer has one attempt; a wrong OTP blocks the sender.
+- **Test webhook:** enter the amount in rupees; it is sent in paise. Unsigned calls work only when payment-service
+  runs with `RAZORPAY_ALLOW_UNSIGNED_WEBHOOKS=true` and has no webhook secret. Otherwise compute the HMAC-SHA256 of
+  the exact body shown on the page, outside the console, and paste the hex value into the signature field. Never
+  paste the secret itself.
+
 ## Where things are
 
 - `src/data/endpoints.ts`: endpoint catalogue used by the forms, the guided transfer and the tests
-- `src/data/knownIssues.ts`: known issues; delete an entry when the backend is fixed and its links disappear
+- `src/data/limitations.ts`: the Known limitations page
 - `src/lib/workflow.ts`: guided transfer logic and the wording of its results
 - `dev/proxy.ts`: proxy rules
 

@@ -35,7 +35,7 @@ export function Overview() {
                 <tr key={service.id}>
                   <th scope="row">{service.name}<span className="cell-note">{service.role}</span></th>
                   <td><code>{targets?.[service.id] ?? 'Unknown'}</code></td>
-                  <td>{service.gatewayPath ? <>Yes<span className="cell-note"><code>{service.gatewayPath}</code></span></> : service.id === 'gateway' ? 'Is the gateway' : 'No route'}</td>
+                  <td>{service.gatewayPath ? <>Yes<span className="cell-note"><code>{service.gatewayPath}</code></span>{service.gatewayNote && <span className="cell-note">{service.gatewayNote}</span>}</> : service.id === 'gateway' ? 'Is the gateway' : 'No route'}</td>
                   <td>{service.api}</td>
                   <td className="health">
                     <button type="button" disabled={Boolean(slot?.pending)} onClick={() => void check(service.id)} aria-label={`Check ${service.name} health`}>Check</button>
@@ -59,6 +59,7 @@ export function Overview() {
           <strong>Direct</strong> skips the gateway, which helps tell a gateway problem from a service problem.{' '}
           <button type="button" className="link" onClick={() => setRoute('direct')}>Switch to direct</button>
         </p>
+        <p>Deduct and credit are internal steps of a transfer. The gateway does not route them, so the console always sends them to the account service.</p>
         <p>A healthy service does not prove that messages are flowing between services. The <a href="#/workflow">guided transfer</a> checks that.</p>
       </section>
     </>

@@ -1,0 +1,18 @@
+# In-process tests: H2 instead of MySQL, no Kafka connection, dummy Razorpay values
+spring:
+  datasource:
+    url: jdbc:h2:mem:payment_db;MODE=MySQL;DB_CLOSE_DELAY=-1
+    username: sa
+    password: ""
+    driver-class-name: org.h2.Driver
+  jpa:
+    show-sql: false
+    properties:
+      hibernate:
+        dialect: org.hibernate.dialect.H2Dialect
+
+razorpay:
+  key-id: dummy-key-id
+  key-secret: dummy-key-secret
+  webhook-secret: dummy-webhook-secret
+  allow-unsigned-webhooks: true # must have no effect, because a secret is set

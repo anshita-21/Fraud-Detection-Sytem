@@ -3,8 +3,8 @@ spring:
     name: payment-service
   datasource:
     url: jdbc:mysql://127.0.0.1:3306/payment_db?createDatabaseIfNotExist=true&allowPublicKeyRetrieval=true&useSSL=false
-    username: fds_app
-    password: Cookie@22
+    username: ${DB_USERNAME:fds_app}
+    password: ${DB_PASSWORD}
     driver-class-name: com.mysql.cj.jdbc.Driver
   jpa:
     hibernate:
@@ -19,15 +19,22 @@ spring:
     producer:
       key-serializer: org.apache.kafka.common.serialization.StringSerializer
       value-serializer: org.springframework.kafka.support.serializer.JsonSerializer
+      # the webhook waits for the ack while it holds a row lock, so give up early
+      properties:
+        max.block.ms: 5000
+        request.timeout.ms: 5000
+        delivery.timeout.ms: 10000
 
 server:
   port: 8083
 
 # Razorpay configuration
 razorpay:
-  key-id: ${RAZORPAY_KEY_ID:rzp_test_UGey34di4SB3KE}
-  key-secret: ${RAZORPAY_KEY_SECRET:uZ8Dq7enC4yIfmk3luMipzzk}
+  key-id: ${RAZORPAY_KEY_ID:}
+  key-secret: ${RAZORPAY_KEY_SECRET:}
   webhook-secret: ${RAZORPAY_WEBHOOK_SECRET:}
+  # local testing only: accept webhooks without a signature when no webhook secret is set
+  allow-unsigned-webhooks: ${RAZORPAY_ALLOW_UNSIGNED_WEBHOOKS:false}
 
 management:
   endpoints:

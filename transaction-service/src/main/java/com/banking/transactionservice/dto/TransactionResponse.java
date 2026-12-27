@@ -29,4 +29,6 @@ public class TransactionResponse {
     private String referenceNumber;
     private LocalDateTime createdAt;
     private LocalDateTime completedAt;
+    private Boolean refundPending; //true = refund still on its way, false = refunded, null = no refund needed
+    private LocalDateTime refundedAt;
 }

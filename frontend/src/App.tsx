@@ -3,7 +3,7 @@ import { ENDPOINTS, type Endpoint } from './data/endpoints'
 import { SERVICES } from './data/services'
 import { EndpointPage } from './pages/EndpointPage'
 import { History } from './pages/History'
-import { Issues } from './pages/Issues'
+import { Limitations } from './pages/Limitations'
 import { Overview } from './pages/Overview'
 import { Workflow } from './pages/Workflow'
 import { Method } from './components/bits'
@@ -43,7 +43,6 @@ function Shell() {
   const firstRender = useRef(true)
   const [page = '', argument] = path.split('/')
   const endpoint = page === 'endpoint' ? ENDPOINTS.find((item) => item.id === argument) : undefined
-  const current = page === 'issues' ? 'issues' : path
 
   useEffect(() => {
     setMenuOpen(false)
@@ -51,15 +50,14 @@ function Shell() {
       firstRender.current = false
       return
     }
-    if (path.startsWith('issues/')) return
     window.scrollTo(0, 0)
     main.current?.querySelector<HTMLElement>('div:not([hidden]) > header h1')?.focus({ preventScroll: true })
   }, [path])
 
   const links = (items: readonly Endpoint[]) => items.map((item) => (
-    <NavLink key={item.id} to={`endpoint/${item.id}`} current={current}><Method>{item.method}</Method> {item.title}</NavLink>
+    <NavLink key={item.id} to={`endpoint/${item.id}`} current={path}><Method>{item.method}</Method> {item.title}</NavLink>
   ))
-  const known = Boolean(endpoint) || ['services', 'workflow', 'history', 'issues'].includes(page)
+  const known = Boolean(endpoint) || ['services', 'workflow', 'history', 'limitations'].includes(page)
 
   return (
     <div className="app">
@@ -70,10 +68,10 @@ function Shell() {
         </div>
         <nav id="nav" className={menuOpen ? 'is-open' : ''} aria-label="Main">
           <ul>
-            <NavLink to="services" current={current}>Services</NavLink>
-            <NavLink to="workflow" current={current}>Guided transfer</NavLink>
-            <NavLink to="history" current={current}>Request history <span className="count">{history.length}</span></NavLink>
-            <NavLink to="issues" current={current}>Known issues</NavLink>
+            <NavLink to="services" current={path}>Services</NavLink>
+            <NavLink to="workflow" current={path}>Guided transfer</NavLink>
+            <NavLink to="history" current={path}>Request history <span className="count">{history.length}</span></NavLink>
+            <NavLink to="limitations" current={path}>Known limitations</NavLink>
           </ul>
           {SERVICES.map(({ id, name }) => {
             const items = ENDPOINTS.filter((item) => item.service === id && !item.testOnly)
@@ -91,7 +89,7 @@ function Shell() {
           {endpoint && <EndpointPage key={endpoint.id} endpoint={endpoint} />}
           {page === 'services' && <Overview />}
           {page === 'history' && <History />}
-          {page === 'issues' && <Issues focusId={argument} />}
+          {page === 'limitations' && <Limitations />}
           {!known && <header className="page-head"><h1 tabIndex={-1}>Page not found</h1><p><a href="#/services">Go to services</a></p></header>}
         </div>
       </main>

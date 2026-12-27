@@ -1,40 +1,40 @@
 package com.banking.paymentservice.service;
 
+import com.banking.paymentservice.client.RazorpayOrderClient;
 import com.banking.paymentservice.dto.CreatePaymentRequest;
 import com.banking.paymentservice.dto.PaymentOrderResponse;
 import com.banking.paymentservice.entity.Payment;
 import com.banking.paymentservice.entity.PaymentStatus;
+import com.banking.paymentservice.exception.PaymentException;
 import com.banking.paymentservice.respository.PaymentRepository;
-import com.razorpay.Order;
-import com.razorpay.RazorpayClient;
-import com.razorpay.RazorpayException;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
-import org.json.JSONObject;
-import org.springframework.beans.factory.annotation.Value;
+import org.springframework.http.HttpStatus;
+import org.springframework.kafka.KafkaException;
 import org.springframework.kafka.core.KafkaTemplate;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
 
 import java.math.BigDecimal;
 import java.util.HashMap;
 import java.util.Map;
 import java.util.UUID;
+import java.util.concurrent.CompletionException;
+import java.util.concurrent.TimeUnit;
 
 @Slf4j
 @Service
 @RequiredArgsConstructor
 public class PaymentService {
-    
+
     private final PaymentRepository paymentRepository;
     private final KafkaTemplate<String, Object> kafkaTemplate;
-    
-    @Value("${razorpay.key-id}")
-    private String keyId;
-    @Value("${razorpay.key-secret}")
-    private String keySecret;
-    
-    private static final String PAYMENT_COMPLETED_TOPIC = "Payment.completed";
-    private static final String PAYMENT_FAILED_TOPIC = "Payment.failed";
+    private final RazorpayOrderClient razorpayOrderClient;
+
+    private static final String CURRENCY = "INR";
+    private static final String PAYMENT_COMPLETED_TOPIC = "payment.completed";
+    private static final String PAYMENT_FAILED_TOPIC = "payment.failed";
+    private static final String FAILURE_REASON = "Payment Failed via Razorpay";
 
     /**
      * create razorpay payment order
@@ -47,111 +47,118 @@ public class PaymentService {
      * @param request
      * @return
      */
-    public PaymentOrderResponse createPaymentOrder(CreatePaymentRequest request) throws RazorpayException {
+    public PaymentOrderResponse createPaymentOrder(CreatePaymentRequest request) {
         log.info("Creating Payment Order for account : {} amount : {}", request.getAccountNumber(), request.getAmount());
-        
-        //get razorpay client
-        RazorpayClient razorpayClient = new RazorpayClient(keyId , keySecret);
 
-        //converted amount eg: 1 rs = 100 paise ( convert everything to lowest unit)
-        int convertedAmount = request.getAmount().multiply(BigDecimal.valueOf(100)).intValue();
+        String receipt = "rcpt_" + System.currentTimeMillis() +
+                UUID.randomUUID().toString().replace("-","").substring(0 , 10);
+        String razorpayOrderId = razorpayOrderClient.createOrder(toPaise(request.getAmount()), CURRENCY, receipt);
+        log.info("Razorpay order created: {}", razorpayOrderId);
 
-        JSONObject orderRequest = new JSONObject();
-        orderRequest.put("amount", convertedAmount);
-        orderRequest.put("currency", "USD/INR");
-        orderRequest.put("receipt", "rcpt_" + System.currentTimeMillis() + 
-                UUID.randomUUID().toString().replace("-","").substring(0 , 10));
-        Order razorpayOrder = razorpayClient.orders.create(orderRequest);
-        log.info("Razorpay order created: {}", razorpayOrder.get("id").toString());
-        
         //2. save payment in record
         Payment payment = new Payment();
-        payment.setRazorpayOrderId(razorpayOrder.get("id").toString());
+        payment.setRazorpayOrderId(razorpayOrderId);
         payment.setAccountNumber(request.getAccountNumber());
         payment.setAmount(request.getAmount());
-        payment.setCurrency("USD/INR");
+        payment.setCurrency(CURRENCY);
         payment.setStatus(PaymentStatus.CREATED);
         payment.setDescription(request.getDescription());
-        
+
         Payment savedPayment = paymentRepository.save(payment);
-        
+
         return new PaymentOrderResponse(
                 savedPayment.getId(),
-                razorpayOrder.get("id").toString(),
+                razorpayOrderId,
                 request.getAmount(),
-                "INR",
-                "CREATED",
-                keyId
+                CURRENCY,
+                PaymentStatus.CREATED.name(),
+                razorpayOrderClient.getKeyId()
                 );
     }
-    
-    public void handleWebhook(Map<String, Object> payload) {
-        log.info("Received Razorpay webhook : {}", payload.get("event"));
 
-        String event = (String) payload.get("event");
-        if("payment.captured".equals(event)) {
-            handlePaymentSuccess(payload);
+    /**
+     * payment.captured: the customer has paid.
+     * Row lock, save and acknowledged kafka send are one unit: if the send fails, the save is
+     * rolled back and razorpay gets a 5xx, so it sends the webhook again.
+     */
+    @Transactional
+    public void completePayment(String orderId, String razorpayPaymentId, Long paise, String currency) {
+        Payment payment = lockPayment(orderId);
+
+        if (paise == null || paise != toPaise(payment.getAmount()) || !payment.getCurrency().equals(currency)) {
+            throw new PaymentException(HttpStatus.UNPROCESSABLE_CONTENT, "AMOUNT_MISMATCH",
+                    "The paid amount or currency does not match order " + orderId);
         }
-        else if("payment.failed".equals(event)) {
-            handlePaymentFailure(payload);
+        if (isPaid(payment)) {
+            log.info("Payment {} is already {}, nothing to do", payment.getId(), payment.getStatus());
+            return;
         }
+
+        //a FAILED payment can still complete: the customer tried again on the same order
+        payment.setRazorpayPaymentId(razorpayPaymentId);
+        payment.setStatus(PaymentStatus.COMPLETED);
+        payment.setFailureReason(null);
+        paymentRepository.saveAndFlush(payment);
+
+        //publish payment completed event
+        Map<String, Object> event = event(payment);
+        event.put("razorpayPaymentId", razorpayPaymentId);
+        publish(PAYMENT_COMPLETED_TOPIC, payment.getId(), event);
     }
 
-    private void handlePaymentSuccess(Map<String, Object> payload) {
+    /**
+     * payment.failed: one attempt to pay failed. Same transaction rules as completePayment.
+     */
+    @Transactional
+    public void failPayment(String orderId) {
+        Payment payment = lockPayment(orderId);
+
+        //webhooks can arrive late or twice: a paid order never becomes failed
+        if (isPaid(payment) || payment.getStatus() == PaymentStatus.FAILED) {
+            log.info("Payment {} is already {}, nothing to do", payment.getId(), payment.getStatus());
+            return;
+        }
+
+        payment.setStatus(PaymentStatus.FAILED);
+        payment.setFailureReason(FAILURE_REASON);
+        paymentRepository.saveAndFlush(payment);
+
+        Map<String, Object> event = event(payment);
+        event.put("reason", FAILURE_REASON);
+        publish(PAYMENT_FAILED_TOPIC, payment.getId(), event);
+        log.warn("Payment Failed : {}", payment.getId());
+    }
+
+    private Payment lockPayment(String orderId) {
+        return paymentRepository.findWithLockByRazorpayOrderId(orderId)
+                .orElseThrow(() -> new PaymentException(HttpStatus.NOT_FOUND, "ORDER_NOT_FOUND",
+                        "No payment found for order " + orderId));
+    }
+
+    private static boolean isPaid(Payment payment) {
+        return payment.getStatus() == PaymentStatus.COMPLETED || payment.getStatus() == PaymentStatus.REFUNDED;
+    }
+
+    //razorpay wants the lowest unit: 1 rs = 100 paise. Exact: throws instead of rounding or overflowing
+    private static long toPaise(BigDecimal rupees) {
+        return rupees.movePointRight(2).longValueExact();
+    }
+
+    private static Map<String, Object> event(Payment payment) {
+        Map<String, Object> event = new HashMap<>();
+        event.put("paymentId", payment.getId());
+        event.put("accountNumber", payment.getAccountNumber());
+        event.put("amount", payment.getAmount().toPlainString());
+        return event;
+    }
+
+    private void publish(String topic, String paymentId, Map<String, Object> event) {
         try {
-            Map<String, Object> paymentData = extractPaymentData(payload);
-            String orderId = (String) paymentData.get("order_id");
-            String paymentId = (String) paymentData.get("id");
-            
-            Payment payment = paymentRepository.findByRazorpayOrderId(orderId)
-                    .orElseThrow(() -> new RuntimeException("Payment Not Found for orderId: " + orderId));
-            
-            payment.setRazorpayPaymentId(paymentId);
-            payment.setStatus(PaymentStatus.COMPLETED);
-            paymentRepository.save(payment);
-
-            //publish payment completed event
-            Map<String, Object> event = new HashMap<>();
-            event.put("paymentId", payment.getId());
-            event.put("accountNumber", payment.getAccountNumber());
-            event.put("amount", payment.getAmount());
-            event.put("razorpayPaymentId", paymentId);
-
-            kafkaTemplate.send(PAYMENT_COMPLETED_TOPIC, payment.getId(), event);
-        }catch (Exception e) {
-            log.error("Error handling payment success", e.getMessage());
+            kafkaTemplate.send(topic, paymentId, event).orTimeout(15, TimeUnit.SECONDS).join();
+        } catch (KafkaException | CompletionException e) {
+            throw new PaymentException(HttpStatus.SERVICE_UNAVAILABLE, "EVENT_NOT_PUBLISHED",
+                    "The payment update could not be processed now. Please send it again.", e);
         }
-    }
-
-    private void handlePaymentFailure(Map<String, Object> payload) {
-        try {
-            Map<String, Object> paymentData = extractPaymentData(payload);
-            String orderId = (String) paymentData.get("order_id");
-
-            Payment payment = paymentRepository.findByRazorpayOrderId(orderId)
-                    .orElseThrow(() -> new RuntimeException("Payment Not Found for orderId: " + orderId));
-            payment.setStatus(PaymentStatus.FAILED);
-            payment.setFailureReason("Payment Failed via Razorpay");
-            paymentRepository.save(payment);
-
-            Map<String, Object> event = new HashMap<>();
-            event.put("paymentId", payment.getId());
-            event.put("accountNumber", payment.getAccountNumber());
-            event.put("amount", payment.getAmount());
-            event.put("reason", "Payment Failed via Razorpay");
-            
-            kafkaTemplate.send(PAYMENT_FAILED_TOPIC, payment.getId(), event);
-            log.warn("Payment Failed : {}", payment.getId());
-        }
-        catch (Exception e) {
-            log.error("Error handling payment failure", e.getMessage());
-        }
-    }
-
-    private Map<String, Object> extractPaymentData(Map<String, Object> payload) {
-        Map<String, Object> entity = (Map<String, Object>) payload.get("payload");
-        Map<String, Object> paymentWrapper = (Map<String, Object>) entity.get("payment");
-        return  (Map<String, Object>) paymentWrapper.get("entity");
     }
 
 }

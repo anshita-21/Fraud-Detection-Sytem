@@ -1,0 +1,286 @@
+%-------------------------
+% Rezume, a latex resume template for developers
+% Author : Nanu Panchamurthy
+% Based off of: https://github.com/sb2nov/resume
+% License : MIT
+
+% Hope this resume template helps you land an awesome job. If you found this helpful, please consider starring the github repo here, .
+%-------------------------
+
+
+
+%------------PACKAGES----------------
+\documentclass[a4paper,10pt]{article}
+
+\usepackage{verbatim} % reimplements the "verbatim" and "verbatim*" environments
+
+\usepackage{titlesec} % provides an interface to sectioning commands i.e. custom elements
+
+\usepackage{color} % provides both foreground and background color management
+
+\usepackage{enumitem} % provides control over enumerate, itemize and description
+
+\usepackage{fancyhdr} % provides extensive facilities for constructing headers, footers and also controlling their use
+
+\usepackage{tabularx} % defines an environment tabularx, extension of "tabular" with an extra designator x, paragraph like column whose width automatically expands to fill the width of the environment
+
+\usepackage{latexsym} % provides mathematical symbols
+
+\usepackage{marvosym} % provides martin vogel's symbol font which contains various symbols
+
+\usepackage[empty]{fullpage} % sets margins to one inch and removes headers, footers etc..
+
+\usepackage[hidelinks]{hyperref} % removes color and shadow of hyperlinks
+
+\usepackage[normalem]{ulem} % provides "\ul" (uline) command which will break at line breaks
+
+\usepackage[english]{babel} % provides culturally determined typographical rules for wide range of languages
+%-----------------------------------------
+
+\input glyphtounicode % converts glyph names to unicode
+\pdfgentounicode=1 % ensures pdfs generated are ats readable
+
+%----------FONT OPTIONS-------------------
+\usepackage[default]{sourcesanspro} % uses the font source sans pro
+\urlstyle{same} % changes url font from default urlfont to font being used by the document
+%-----------------------------------------
+
+
+%----------MARGIN OPTIONS-----------------
+\pagestyle{fancy} % set page style to one configured by fancyhdr
+\fancyhf{} % clear all header and footer fields
+
+\renewcommand{\headrulewidth}{0in} % sets thickness of linerule under header to zero
+\renewcommand{\footrulewidth}{0in} % sets thickness of linerule over footer to zero
+
+\setlength{\tabcolsep}{0in} % sets thickness of column separator in tables to zero
+
+% origin of the document is one inch from the top and from and the left
+% oddsidemargin and evensidemargin both refer to the left margin
+% right margin is indirectly set using oddsidemargin
+\addtolength{\oddsidemargin}{-0.5in}
+\addtolength{\topmargin}{-0.5in}
+
+\addtolength{\textwidth}{1.0in} % sets width of text area in the page to one inch
+\addtolength{\textheight}{1.0in} % sets height of text area in the page to one inch
+
+\raggedbottom{} % makes all pages the height of current page, no extra vertical space added
+\raggedright{} % makes all pages the width of current page, no extra horizontal space added
+%------------------------------------------
+
+
+%--------SECTIONING COMMANDS---------
+% \titleformat{<command>}
+%   [<shape>]{<format>}{<label>}{<sep>}
+%     {<before-code>}[<after-code>]
+
+% command is the sectioning command to be redefined
+% shape is the style of the font; scshape stands for small caps style
+% format is the format to be applied to whole title- label and text; absent here
+% label defines the label
+% sep is the horizontal separation between label and title body
+% before-code is the code to be executed before
+% after-code is the code to be executed after
+
+\titleformat{\section}
+  {\scshape\large}{}
+    {0em}{\color{blue}}[\color{black}\titlerule\vspace{0pt}]
+%-------------------------------------
+
+
+%--------REDEFINITIONS----------------
+% redefines the style of the bullet point
+\renewcommand\labelitemii{$\vcenter{\hbox{\tiny$\bullet$}}$}
+
+% redefines the underline depth to 2pt
+\renewcommand{\ULdepth}{2pt}
+%-------------------------------------
+
+
+%--------CUSTOM COMMANDS--------------
+%\vspace{} defines a vertical space of given size, modifying this in custom commands can help stretch or shrink resume to remove or add content
+
+% resumeItem renders a bullet point
+\newcommand{\resumeItem}[1]{
+  \item\small{#1}
+}
+
+% commands to start and end itemization of resumeItem, rightmargin set to 0.11in to avoid the overflow of resumetItem beyond whatever resumeItemHeading is being used
+\newcommand{\resumeItemListStart}{\begin{itemize}[rightmargin=0.11in]}
+\newcommand{\resumeItemListEnd}{\end{itemize}}
+
+% resumeSectionType renders a bolded type to be used under a section, used as skill type here, middle element is used to keep ":"s in the same vertical line
+\newcommand{\resumeSectionType}[3]{
+  \item\vspace{-4pt}
+  \begin{tabular*}{0.96\textwidth}[t]{
+    p{0.15\linewidth}p{0.02\linewidth}p{0.81\linewidth}
+  }
+    \textbf{#1} & #2 & #3
+  \end{tabular*}\vspace{-5pt}
+}
+
+% resumeTrioHeading renders three elements in three columns with second element being italicized and first element bolded, can be used for projects with three elements
+\newcommand{\resumeTrioHeading}[3]{
+  \item\small{
+    \begin{tabular*}{0.96\textwidth}[t]{
+      l@{\extracolsep{\fill}}c@{\extracolsep{\fill}}r
+    }
+      \textbf{#1} & \textit{#2} & #3
+    \end{tabular*}
+  }
+}
+
+% resumeQuadHeading renders four elements in a two columns with the second row being italicized and first element of first row bolded, can be used for experience and projects with four elements
+\newcommand{\resumeQuadHeading}[4]{
+  \item
+  \begin{tabular*}{0.96\textwidth}[t]{l@{\extracolsep{\fill}}r}
+    \textbf{#1} & #2 \\
+    \textit{\small#3} & \textit{\small #4} \\
+  \end{tabular*}
+}
+
+% resumeQuadHeadingChild renders the second row of resumeQuadHeading, can be used for experience if different roles in the same company need to added
+\newcommand{\resumeQuadHeadingChild}[2]{
+  \item
+  \begin{tabular*}{0.96\textwidth}[t]{l@{\extracolsep{\fill}}r}
+    \textbf{\small#1} & {\small#2} \\
+  \end{tabular*}
+}
+
+% commands to start and end itemization of resumeQuadHeading, lefmargin for left indent of 0.15in for resumeItems
+\newcommand{\resumeHeadingListStart}{
+  \begin{itemize}[leftmargin=0.15in, label={}]
+}
+\newcommand{\resumeHeadingListEnd}{\end{itemize}}
+\newcommand{\mytilde}{\raisebox{0.2ex}{\textasciitilde}}
+
+\setlength{\itemsep}{0pt}
+\setlength{\parskip}{0pt}
+\setlength{\parsep}{0pt}
+%-------------------------------------------
+
+
+%__________________RESUME____________________
+% You can rearrange sections in any order you may prefer
+\begin{document}
+
+%-----------CONTACT DETAILS------------------
+% Make sure all the details are correct, you can add more links in the first row of second column if needed
+
+\begin{tabular*}{\textwidth}{l@{\extracolsep{\fill}}r}
+  \textbf{\Huge Anshita Verma \vspace{2pt}} & % row = 1, col = 1
+  Location: Bangalore, India \\ % row = 1, col = 2
+  % \href{https://jane-doe.com}{\uline{anshita-verma.com}} $|$ % row = 2, col = 1
+  \href{https://www.linkedin.com/in/anshita-verma-863280274}{\uline{LinkedIn}} $|$ % row = 2, col = 1
+  \href{https://github.com/anshita-21}{\uline{GitHub}} $|$ % row = 2, col = 1
+  \href{https://codeforces.com/profile/anshita21}{\uline{Codeforces}} $|$ % 
+  \href{https://leetcode.com/u/anshitaverma2103/}{\uline{Leetcode}} & % row = 2, col = 1
+  Email: \href{mailto:vermaanshita2003@gmail.com}{\uline{vermaanshita2003@gmail.com}} $|$ % row = 2, col = 2
+  Mobile: 7004295053 \\ % row = 2, col = 2
+\end{tabular*}
+%--------------------------------------------
+
+
+%-----------SUMMARY--------------------------
+% Keep this short, simple and straigth to point
+
+% \section{Software Developer \space • \space Go \space • \space Angular}
+% \small{
+% Software Developer with \textbf{2+ years of experience} building production FinTech applications using \textbf{Angular, TypeScript, RxJS, and Go}, with experience in distributed systems, microservices, and API development.
+% }
+\section{Backend Software Developer \space • \space Java \space • \space Spring Boot \space • \space Microservices}
+\small{
+Backend Software Developer with \textbf{1+ years of experience} building and supporting production FinTech systems using \textbf{Java, Spring Boot, REST APIs, SQL, and distributed services}. Strong in \textbf{service reliability, database optimization, asynchronous workflows, idempotency, and high-throughput batch processing}.}
+%--------------------------------------------
+
+\vspace{-8pt}
+
+%-----------EXPERIENCE-----------------------
+% Distill all your talking points to small bullet points which follow the pattern "challenge-action-result" for maximum efficiency. Try to quantify (use numbers) your points whenver possible, highlist words of importance
+
+\section{Experience}
+\resumeQuadHeading{SDE I}{Oct 2025 -- Present}
+{Trustt (Formerly Novopay) $|$ HDFC Bank, Jana Small Finance Bank}{Bangalore, India}
+\resumeItemListStart{}
+
+  \resumeItem{Owned backend-oriented features for a production \textbf{FinTech platform} used by \textbf{50,000+ daily active users} across \textbf{LOS, LMS, and LCS}, delivering 65+ modules and 200+ API integrations.}
+
+  \resumeItem{Reduced \textbf{database round trips and API latency} using bulk lookups, targeted \textbf{SQL/data-access patterns}, and response caching across high-frequency financial workflows.}
+
+  \resumeItem{Improved \textbf{batch and background job efficiency} using bulk operations, selective processing, and \textbf{idempotent state updates}, reducing redundant computation and duplicate updates.}
+
+  \resumeItem{Diagnosed and fixed \textbf{concurrency, stale-state, transaction-consistency, and calculation defects} in distributed workflows; added validation and failure handling for retries and partial service failures.}
+
+  \resumeItem{Built \textbf{config-driven backend data patterns} to remove repetitive entity logic, improving service maintainability and accelerating delivery of financial screens and APIs.}
+
+  \resumeItem{Integrated \textbf{Angular} screens with \textbf{REST APIs} using \textbf{RxJS}, handling async responses, validation, and conditional rendering for loan origination and collection workflows.}
+
+\resumeItemListEnd{}
+
+%---------------------------------------------
+
+
+
+
+
+%-----------PROJECTS--------------------------
+% Use resumeQuadHeading if four elements are feasible (ex: demo video link), else use resumeTrioHeading. Keep the bullet points simple and concise and try to cover wide variety of skills you have used to build these projects
+
+\section{Projects}
+  \resumeHeadingListStart{}
+
+    \resumeTrioHeading{{Fraud Detection System}}{Java, Spring Boot, Kafka, MySQL, Redis, Docker}{\href{https://github.com/anshita-21/FDS}{\uline{Source Code}}}
+      \resumeItemListStart{}
+
+        \resumeItem{Built a six-service banking platform for account operations, transfers, fraud evaluation, OTP verification, Razorpay payments, notifications, and gateway routing; designed Kafka-based event flows and REST contracts.}
+
+        \resumeItem{Implemented a \textbf{Saga-based transfer workflow} across account, transaction, fraud, notification, and payment services, with compensating refunds and explicit states for pending, failed, flagged, and completed transfers.}
+
+        \resumeItem{Prevented duplicate debit, credit, and refund operations using \textbf{idempotency keys}, pessimistic database locking, conditional status updates, and balance-operation audit records.}
+
+        \resumeItem{Built a \textbf{scheduled recovery framework} that discovers stale debits, expired OTP checks, timed-out fraud checks, and pending refunds, then retries each safely while isolating individual failures.}
+
+        \resumeItem{Optimized transaction lookup and recovery queries with status/time indexes, bounded search criteria, and coalesced processing timestamps; used a transactional outbox to decouple database commits from Kafka publication.}
+
+      \resumeItemListEnd{}
+
+    \resumeTrioHeading{{Ride Sharing Platform}}{Java, Spring Boot, MySQL, gRPC, RabbitMQ, Redis, WebSockets, Kubernetes}{\href{https://github.com/anshita-21/ride-sharing---java}{\uline{Source Code}}}
+      \resumeItemListStart{}
+
+        \resumeItem{Designed \textbf{Spring Boot microservices} for trips, drivers, payments, and API gateway routing; used \textbf{Protobuf/gRPC} for low-latency service-to-service communication.}
+
+        \resumeItem{Decoupled ride and payment workflows with \textbf{RabbitMQ}; used \textbf{Redis and WebSockets} for shared state and real-time driver assignment, location, and trip updates.}
+
+      \resumeItemListEnd{}
+
+  \resumeHeadingListEnd{}
+%--------------------------------------------
+
+%--------------SKILLS------------------------
+% Add or remove resumeSectionTypes according to your needs
+
+\section{Technical Skills}
+  \resumeHeadingListStart{}
+    \resumeSectionType{Languages}{:}{Java, Go, C++, TypeScript, JavaScript, SQL}
+    \vspace{4pt}
+    \resumeSectionType{Backend}{:}{Spring Boot, Spring Data/JPA, Microservices, REST APIs, Kafka, gRPC, Transactions, Scheduled Jobs}
+    \vspace{4pt}
+    \resumeSectionType{Frontend}{:}{Angular, React, Next.js, HTML, CSS}
+    \vspace{4pt}
+    \resumeSectionType{Databases}{:}{PostgreSQL, MySQL, Redis}
+    \vspace{4pt}
+    \resumeSectionType{DevOps \& Tools}{:}{Docker, Kubernetes, Jenkins, Git, Postman, Tilt}
+  \resumeHeadingListEnd{}
+%--------------------------------------------
+%----------------OTHERS----------------------
+% You can add your acheivements, accolades, certifications etc. here.
+
+\section{Key Achievement}
+  \resumeItemListStart{}
+        \resumeItem{Contributed to a \textbf{PRD-to-TRD artifact generation} process, automating application design documentation and accelerating development by \textbf{30\%}.}
+    \resumeItem{\textbf{GSoC'26:} Contributing to \textbf{Apache Fineract and Mifos} through Google Summer of Code.}
+    \resumeItem{\textbf{IIITG Research:} Built a blockchain prototype using \textbf{SHA-256 hashing} and tamper-detection mechanisms for data integrity.}
+    \resumeItem{\textbf{SIT-ICOE Hackathon'24:} Ranked \textbf{5th among 230+ teams} nationwide at the SAP Inside Track Community Event.}
+  \resumeItemListEnd{}
+%--------------------------------------------
+\end{document}

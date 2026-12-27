@@ -1,4 +1,4 @@
-import { compareDecimals } from '../lib/decimal'
+import { compareDecimals, toPaise } from '../lib/decimal'
 import { RawNumber, type JsonInput } from '../lib/json'
 import type { ApiServiceId } from './services'
 
@@ -7,7 +7,7 @@ export type FormValues = Record<string, string>
 export interface Field {
   name: string
   label: string
-  in: 'path' | 'query' | 'body'
+  in: 'path' | 'query' | 'body' | 'header'
   kind: 'text' | 'email' | 'amount' | 'select'
   required: boolean
   options?: readonly string[]
@@ -34,7 +34,10 @@ export interface Endpoint {
   /** Only for bodies that are not a flat object of the body fields. */
   buildBody?: (values: FormValues) => JsonInput
   notes?: readonly string[]
-  issues?: readonly string[]
+  /** Why the gateway does not route this endpoint. When set, it is always sent straight to its service. */
+  directOnly?: string
+  /** The body is signed: it is written on one line and shown before sending, so a signature can be computed over it. */
+  signedBody?: boolean
   testOnly?: boolean
   /** When set, the request cannot be built until the user confirms this statement. */
   confirm?: string
@@ -46,8 +49,8 @@ const positiveAmount = (value: string): string | null => {
   if (!/^(0|[1-9]\d*)(\.\d+)?$/.test(value)) return 'Enter a plain decimal such as 250.00, with no sign, commas or leading zeros.'
   return compareDecimals(value, '0') === 1 ? null : 'Must be greater than 0.'
 }
-const twoDecimals = (value: string): string | null =>
-  /\.\d{3,}$/.test(value) ? 'Balances are stored with 2 decimals, so the extra digits may be rounded.' : null
+const moneyAmount = (value: string): string | null =>
+  positiveAmount(value) ?? (/^\d{1,13}(\.\d{1,2})?$/.test(value) ? null : 'Use at most 13 digits before the decimal point and 2 after it.')
 const twelveDigits = (value: string): string | null =>
   /^\d{12}$/.test(value) ? null : 'Account numbers created by this backend are exactly 12 digits, including leading zeros.'
 // "." and ".." would be collapsed by the browser and hit a different endpoint.
@@ -62,11 +65,16 @@ const transactionPath: Field = {
   validate: pathSegment, suggest: 'transaction', hint: 'The id field of the transfer response, not referenceNumber.',
 }
 const amountQuery: Field = {
-  name: 'amount', label: 'Amount', in: 'query', kind: 'amount', required: true, validate: positiveAmount, warn: twoDecimals,
-  hint: 'The positive-only rule is this form’s; the server does not check it.',
+  name: 'amount', label: 'Amount', in: 'query', kind: 'amount', required: true, validate: moneyAmount,
 }
+const operationId: Field = {
+  name: 'operationId', label: 'Operation ID', in: 'query', kind: 'text', required: false,
+  validate: (value) => (value.length <= 100 ? null : 'Use at most 100 characters.'),
+  hint: 'Repeating a request with the same ID changes the balance only once. If empty, the server generates one.',
+}
+const internalOnly = 'This is an internal step of a transfer, so the gateway does not route it.'
 const bodyAmount: Field = {
-  name: 'amount', label: 'Amount', in: 'body', kind: 'amount', required: true, validate: positiveAmount, warn: twoDecimals,
+  name: 'amount', label: 'Amount', in: 'body', kind: 'amount', required: true, validate: moneyAmount,
 }
 
 export const ENDPOINTS: readonly Endpoint[] = [
@@ -83,8 +91,7 @@ export const ENDPOINTS: readonly Endpoint[] = [
       { name: 'accountType', label: 'Account type', in: 'body', kind: 'select', required: true, options: ['SAVINGS', 'CURRENT', 'FIXED'] },
       { ...bodyAmount, name: 'initialDeposit', label: 'Initial deposit' },
     ],
-    notes: ['A duplicate email is rejected with a generic 500, not a 409.'],
-    issues: ['D17'],
+    notes: ['An email that is already in use is refused with 409 DUPLICATE_EMAIL.'],
   },
   {
     id: 'get-account', service: 'account', method: 'GET', path: '/api/v1/accounts/{accountNumber}', title: 'Get account',
@@ -96,35 +103,43 @@ export const ENDPOINTS: readonly Endpoint[] = [
   },
   {
     id: 'block-account', service: 'account', method: 'PUT', path: '/api/v1/accounts/{accountNumber}/block', title: 'Block account',
-    summary: 'Sets the account status to BLOCKED, so it can no longer be debited.', returns: '200 with plain text', accept: 'text', fields: [accountPath],
+    summary: 'Sets the account status to BLOCKED, so it can no longer send transfers or be chosen as a receiver.', returns: '200 with plain text', accept: 'text', fields: [accountPath],
     confirm: 'I understand this API has no unblock endpoint.',
   },
   {
     id: 'deduct', service: 'account', method: 'PUT', path: '/api/v1/accounts/{accountNumber}/deduct', title: 'Deduct balance',
     summary: 'Internal step of a transfer: takes money from one account without recording a transaction.', returns: '200 with plain text', accept: 'text',
-    fields: [accountPath, amountQuery],
-    notes: ['The account must be ACTIVE and the amount strictly less than the balance.'], issues: ['D13', 'D14'],
+    fields: [accountPath, amountQuery, operationId], directOnly: internalOnly,
+    notes: [
+      'The account must be ACTIVE. The amount can be up to the full balance and must fit within the daily limit.',
+      'Reusing an operation ID with a different account, type or amount is refused with 409 OPERATION_CONFLICT.',
+    ],
   },
   {
     id: 'credit', service: 'account', method: 'PUT', path: '/api/v1/accounts/{accountNumber}/credit', title: 'Credit balance',
     summary: 'Internal step of a transfer: adds money to one account without recording a transaction.', returns: '200 with plain text', accept: 'text',
-    fields: [accountPath, amountQuery], issues: ['D13', 'D14'],
+    fields: [accountPath, amountQuery, operationId], directOnly: internalOnly,
+    notes: ['Reusing an operation ID with a different account, type or amount is refused with 409 OPERATION_CONFLICT.'],
   },
   {
     id: 'transfer', service: 'transaction', method: 'POST', path: '/api/v1/transactions/transfer', title: 'Start transfer',
-    summary: 'Debits the sender, saves the transfer as PROCESSING and asks for a fraud check over Kafka.', returns: '201 with the transaction', accept: 'json',
+    summary: 'Saves the transfer, debits the sender and asks for a fraud check over Kafka.', returns: '201 with the transaction, or 202 if the debit is not confirmed yet', accept: 'json',
     fields: [
       { name: 'senderAccountNumber', label: 'Sender account number', in: 'body', kind: 'text', required: true, warn: twelveDigits, suggest: 'account' },
       { name: 'receiverAccountNumber', label: 'Receiver account number', in: 'body', kind: 'text', required: true, warn: twelveDigits, suggest: 'account' },
       bodyAmount,
       { name: 'description', label: 'Description', in: 'body', kind: 'text', required: false },
     ],
-    notes: ['The server does not check that the receiver exists or differs from the sender.'], issues: ['D1', 'D2', 'D15'],
-    successNote: 'The transfer was accepted, not completed. The sender has been debited; poll the transaction for its status.',
+    notes: [
+      'The receiver must exist, be ACTIVE and differ from the sender.',
+      'If the debit is refused, the transfer is saved as FAILED and the error includes its transactionId.',
+    ],
+    successNote: 'The transfer was accepted, not completed. PROCESSING means the sender has been debited. PENDING means the debit is not confirmed yet and is being retried, so do not send the transfer again. Get the transaction to follow its status.',
   },
   {
     id: 'get-transaction', service: 'transaction', method: 'GET', path: '/api/v1/transactions/{transactionId}', title: 'Get transaction',
-    summary: 'Reads the current status of one transfer.', returns: '200 with the transaction', accept: 'json', fields: [transactionPath], issues: ['D1'],
+    summary: 'Reads the current status of one transfer.', returns: '200 with the transaction', accept: 'json', fields: [transactionPath],
+    notes: ['FLAGGED with refundPending true means the refund is still being retried. The sender has been refunded only once refundedAt is set.'],
   },
   {
     id: 'sent-history', service: 'transaction', method: 'GET', path: '/api/v1/transactions/account/{accountNumber}', title: 'Sent transfers',
@@ -138,26 +153,24 @@ export const ENDPOINTS: readonly Endpoint[] = [
       transactionPath,
       { name: 'otp', label: 'OTP', in: 'query', kind: 'text', required: true, validate: (value) => (/^\d{6}$/.test(value) ? null : 'Enter the 6 digits.') },
     ],
-    notes: ['There is one attempt. By design, a wrong OTP refunds the sender, marks the transfer FLAGGED and blocks the sender’s account.'],
-    issues: ['D4', 'D5', 'D8'],
-    confirm: 'The transfer is PENDING_VERIFICATION, and I understand a wrong OTP blocks the sender.',
-    successNote: 'Check the status field: 200 is also returned when the OTP was wrong or expired and the transfer was FLAGGED.',
+    notes: [
+      'The OTP is in the notification service’s log and is valid for 5 minutes.',
+      'There is one attempt. A wrong OTP marks the transfer FLAGGED, starts a refund and blocks the sender’s account.',
+      'An expired OTP also marks it FLAGGED and starts a refund, but does not block the account.',
+      'An OTP that is not 6 digits is refused with 400 and does not use the attempt. A transfer that is not waiting for an OTP is refused with 409 INVALID_STATE.',
+    ],
+    confirm: 'I understand that a wrong OTP blocks the sender.',
+    successNote: 'Check the status field: 200 is also returned when the OTP was wrong or expired and the transfer was FLAGGED. If refundPending is true, the refund has not happened yet.',
   },
   {
     id: 'create-order', service: 'payment', method: 'POST', path: '/api/v1/payments/create-order', title: 'Create payment order',
     summary: 'Creates an order at Razorpay and stores it with status CREATED.', returns: '201 with the order', accept: 'json',
     fields: [
       { name: 'accountNumber', label: 'Account number', in: 'body', kind: 'text', required: true, warn: twelveDigits, suggest: 'account' },
-      {
-        ...bodyAmount,
-        warn: (value) => (compareDecimals(value, '21474836.47') === 1
-          ? 'Above 21474836.47 the server’s conversion to paise overflows and sends a wrong amount.'
-          : /\.\d{3,}$/.test(value) ? 'Digits beyond 2 decimals are cut off before the order is sent to Razorpay.' : null),
-      },
+      { ...bodyAmount, hint: 'In rupees.' },
       { name: 'description', label: 'Description', in: 'body', kind: 'text', required: false },
     ],
-    notes: ['This makes the backend call the real Razorpay API with its own configured keys. The console never needs them.', 'There is no endpoint to read a payment back.'],
-    issues: ['D7'],
+    notes: ['This makes the backend call the real Razorpay API with its own configured keys. The console never needs them.', 'Without keys it answers 503 PAYMENT_NOT_CONFIGURED. If Razorpay fails, it answers 502 PAYMENT_PROVIDER_ERROR.', 'There is no endpoint to read a payment back.'],
     successNote: 'Order created, not paid. No money has moved.',
   },
   {
@@ -169,15 +182,27 @@ export const ENDPOINTS: readonly Endpoint[] = [
         name: 'orderId', label: 'Razorpay order ID', in: 'body', kind: 'text', required: true, suggest: 'order',
         hint: 'razorpayOrderId from the create-order response.', warn: (value) => (value.startsWith('order_') ? null : 'Razorpay order IDs start with order_.'),
       },
-      { name: 'paymentId', label: 'Razorpay payment ID', in: 'body', kind: 'text', required: true, hint: 'Any made-up value such as pay_test_1. Stored only for payment.captured.' },
+      { name: 'paymentId', label: 'Razorpay payment ID', in: 'body', kind: 'text', required: true, hint: 'Any made-up value such as pay_test_1.' },
+      { ...bodyAmount, hint: 'In rupees; sent as whole paise with currency INR. For payment.captured it must equal the order’s amount.' },
+      {
+        name: 'X-Razorpay-Signature', label: 'Signature', in: 'header', kind: 'text', required: false,
+        hint: 'HMAC-SHA256 of the exact body shown below, in hex, computed outside this console. Never enter the webhook secret here.',
+        validate: (value) => (/^[\x21-\x7e]+$/.test(value) ? null : 'Use plain characters without spaces.'),
+        warn: (value) => (/^[0-9a-f]{64}$/.test(value) ? null : 'A signature is 64 lower-case hex digits. If this is the webhook secret, remove it.'),
+      },
     ],
     buildBody: (values) => ({
       event: values.event ?? '',
-      payload: { payment: { entity: { id: values.paymentId ?? '', order_id: values.orderId ?? '' } } },
+      payload: { payment: { entity: { id: values.paymentId ?? '', order_id: values.orderId ?? '', amount: new RawNumber(toPaise(values.amount ?? '') ?? ''), currency: 'INR' } } },
     }),
-    issues: ['D6', 'D12'],
+    signedBody: true,
+    notes: [
+      'Without a signature the call works only when payment-service runs with RAZORPAY_ALLOW_UNSIGNED_WEBHOOKS=true and has no webhook secret. A configured secret is always enforced.',
+      '401 INVALID_SIGNATURE: the signature is missing or wrong. 503 WEBHOOK_NOT_CONFIGURED: there is no secret and unsigned calls are not allowed.',
+      '404 ORDER_NOT_FOUND: no stored order has this ID. 422 AMOUNT_MISMATCH: the amount or currency differs from the order. 400: the body is malformed.',
+    ],
     confirm: 'I understand this changes the stored payment status although no real money moves.',
-    successNote: '200 only means the request was received. The same reply is sent when no order matched and nothing was updated.',
+    successNote: 'The event was accepted for a stored order. A repeated event, or a failure for an order that is already COMPLETED, is also accepted but changes nothing.',
   },
 ]
 

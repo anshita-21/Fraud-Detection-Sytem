@@ -8,8 +8,8 @@ spring:
       port: 6379
   datasource:
     url: jdbc:mysql://127.0.0.1:3306/transaction_db?createDatabaseIfNotExist=true&allowPublicKeyRetrieval=true&useSSL=false
-    username: fds_app
-    password: Cookie@22
+    username: ${DB_USERNAME:fds_app}
+    password: ${DB_PASSWORD} # no default on purpose: set it in the environment
     driver-class-name: com.mysql.cj.jdbc.Driver
 
   #       1. JPA (Java Persistence API)
@@ -23,6 +23,8 @@ spring:
   #- It converts Java objects into SQL operations and vice versa.
   #- It handles ORM (Object Relational Mapping).
   jpa: 
+    # false = no database connection is held while a request waits for account-service
+    open-in-view: false
     hibernate:
       ddl-auto: update
     show-sql: true
@@ -35,9 +37,15 @@ spring:
       group-id: transaction-service-group
       auto-offset-reset: earliest
       key-deserializer: org.apache.kafka.common.serialization.StringDeserializer
-      value-deserializer: org.springframework.kafka.support.serializer.JsonDeserializer
+      # ErrorHandlingDeserializer hands unreadable messages to the error handler (dead-letter topic)
+      # instead of failing on the same message forever. The real work is done by the delegate below.
+      value-deserializer: org.springframework.kafka.support.serializer.ErrorHandlingDeserializer
       properties:
         spring:
+          deserializer:
+            value:
+              delegate:
+                class: org.springframework.kafka.support.serializer.JsonDeserializer
           json:
             trusted:
               packages: "*"
@@ -50,13 +58,40 @@ spring:
     producer:
       key-serializer: org.apache.kafka.common.serialization.StringSerializer
       value-serializer: org.springframework.kafka.support.serializer.JsonSerializer
+      # give up on a send after 10 seconds; the outbox publisher simply tries again
+      properties:
+        max.block.ms: 5000
+        request.timeout.ms: 5000
+        delivery.timeout.ms: 10000
+  cloud:
+    openfeign:
+      client:
+        config:
+          account-service:
+            connect-timeout: 2000
+            read-timeout: 5000
+  task:
+    scheduling:
+      pool:
+        size: 2 # outbox publisher and recovery job must not wait for each other
 
 server:
   port: 8082
   
 account:
   service:
-    url: http://localhost:8081
+    url: ${ACCOUNT_SERVICE_URL:http://localhost:8081}
+
+transaction:
+  outbox:
+    interval: 1s
+  recovery:
+    interval: 30s
+    # a PENDING transfer this old has an unknown debit result, so the debit is repeated.
+    # Keep it well above the read timeout and above MySQL's lock wait timeout (50s).
+    pending-age: 2m
+    # no fraud result after this time: cancel and refund
+    processing-age: 10m
 
 #acctuator property
 management:

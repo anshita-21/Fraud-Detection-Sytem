@@ -1,0 +1,5 @@
+# In-process tests: the listeners exist but do not connect to Kafka
+spring:
+  kafka:
+    listener:
+      auto-startup: false

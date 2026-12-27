@@ -3,7 +3,9 @@ package com.banking.transactionservice.controller;
 import com.banking.transactionservice.dto.TransactionResponse;
 import com.banking.transactionservice.dto.TransferRequest;
 import com.banking.transactionservice.service.TransactionService;
+import com.banking.transactionservice.entity.TransactionStatus;
 import jakarta.validation.Valid;
+import jakarta.validation.constraints.Pattern;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.http.HttpStatus;
@@ -22,8 +24,11 @@ public class TransactionController {
     @PostMapping("/transfer")
     public ResponseEntity<TransactionResponse> transfer(
             @Valid @RequestBody TransferRequest request) {
-        return ResponseEntity.status(HttpStatus.CREATED)
-                .body(transactionService.transfer(request));
+        TransactionResponse response = transactionService.transfer(request);
+        //still PENDING = account-service did not answer in time, the recovery job will finish the transfer
+        HttpStatus status = response.getStatus() == TransactionStatus.PENDING
+                ? HttpStatus.ACCEPTED : HttpStatus.CREATED;
+        return ResponseEntity.status(status).body(response);
     }
 
     @GetMapping("/{transactionId}")
@@ -36,10 +41,11 @@ public class TransactionController {
         return ResponseEntity.ok(transactionService.getTransactionHistory(accountNumber));
     }
 
-    @PostMapping("/{transactionIdr}/verify")
+    @PostMapping("/{transactionId}/verify")
     //last step: fraud detection --> checks --> sus --> notification service ---> send otp ---> verify otp
     public ResponseEntity<TransactionResponse> verifyOTP(
-            @PathVariable String transactionId, @RequestParam String otp){
+            @PathVariable String transactionId,
+            @RequestParam @Pattern(regexp = "\\d{6}", message = "OTP must be exactly 6 digits") String otp){
         log.info("Verifying OTP for transaction {}", transactionId);
         return ResponseEntity.ok(transactionService.verifyOTP(transactionId, otp));
     }

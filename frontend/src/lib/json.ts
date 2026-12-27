@@ -18,6 +18,12 @@ export function writeJson(value: JsonInput, indent = ''): string {
 
 const STRING_OR_NUMBER = /"(?:\\.|[^"\\])*"|-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?/g
 
+/** The same JSON on one line. */
+export function writeCompactJson(value: JsonInput): string {
+  if (typeof value === 'string' || value instanceof RawNumber) return writeJson(value)
+  return `{${Object.entries(value).map(([key, item]) => `${JSON.stringify(key)}:${writeCompactJson(item)}`).join(',')}}`
+}
+
 /** Parse JSON with every number kept as its original text. Throws on invalid JSON. */
 export function parseJsonKeepingNumbers(text: string): unknown {
   JSON.parse(text)

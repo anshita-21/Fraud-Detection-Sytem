@@ -1,14 +1,5 @@
 package com.banking.accountservice.service;
 
-/*
-Our transaction service will publish a transaction.initiated event this event will be
-consumed by our accountEventConsumer so that it will hit a method to deduct balance(AccountService)
-All money movement method will be under account service
-*/
-/**
- * Consume transaction completed event & fraud detection event
- */
-
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.kafka.annotation.KafkaListener;
@@ -18,6 +9,13 @@ import org.springframework.stereotype.Service;
 import java.math.BigDecimal;
 import java.util.Map;
 
+/**
+ * Consume transaction completed event & fraud detection event.
+ * The sender was already debited by transaction service through the REST endpoint; here we only credit the receiver.
+ * All money movement methods are in AccountService.
+ *
+ * Exceptions are not caught here on purpose: KafkaConfig retries the event and then moves it to a dead-letter topic.
+ */
 @Service
 @Slf4j
 @RequiredArgsConstructor
@@ -34,15 +32,12 @@ public class AccountEventConsumer {
     @KafkaListener(topics = "transaction.completed")
     public void consumeTransactionCompleted(
             @Payload Map<String, Object> payload){
-        try{
-            String receiverAccount = (String) payload.get("receiverAccount");
-            BigDecimal amount = new BigDecimal((String) payload.get("amount"));
-            log.info("Crediting Account: {} & amount: {}", receiverAccount, amount);
-            accountService.creditBalance(receiverAccount, amount);
-        }
-        catch (Exception e){
-            log.error("Error while processing transaction completed : {}", e.getMessage());
-        }
+        String transactionId = required(payload, "transactionId");
+        String receiverAccountNumber = required(payload, "receiverAccountNumber");
+        BigDecimal amount = new BigDecimal(required(payload, "amount"));
+        log.info("Crediting Account: {} & amount: {}", receiverAccountNumber, amount);
+        //kafka can deliver an event twice, the operationId makes sure we credit only once
+        accountService.creditBalance(receiverAccountNumber, amount, transactionId + ":credit");
     }
 
     /**
@@ -51,13 +46,16 @@ public class AccountEventConsumer {
      */
     @KafkaListener(topics = "fraud.detected")
     public void consumeFraudDetected(@Payload Map<String, Object> payload){
-        try{
-            String accountNumber = (String) payload.get("accountNumber");
-            log.info("Fraud detected: {}", accountNumber);
-            accountService.blockAccount(accountNumber);
+        String accountNumber = required(payload, "accountNumber");
+        log.info("Fraud detected: {}", accountNumber);
+        accountService.blockAccount(accountNumber);
+    }
+
+    private String required(Map<String, Object> payload, String field){
+        Object value = payload.get(field);
+        if(value == null || value.toString().isBlank()){
+            throw new IllegalArgumentException("Event has no " + field);
         }
-        catch (Exception e){
-            log.error("Error blocking account : {}", e.getMessage());
-        }
+        return value.toString();
     }
 }

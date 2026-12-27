@@ -1,6 +1,6 @@
 import { buildFlatBody, validate, type Endpoint, type FormValues } from '../data/endpoints'
 import type { Route, ServiceId, Targets } from '../data/services'
-import { parseJsonKeepingNumbers, prettyJson, writeJson } from './json'
+import { parseJsonKeepingNumbers, prettyJson, writeCompactJson, writeJson } from './json'
 
 export interface PreparedRequest {
   label: string
@@ -40,6 +40,10 @@ export interface Exchange {
 
 const ACCEPT = { json: 'application/json', text: 'text/plain, application/json;q=0.9' }
 
+/** Where a request goes: the chosen route, except for endpoints the gateway does not serve. */
+export const routeFor = (endpoint: Endpoint, chosen: Route): Pick<PreparedRequest, 'route' | 'via'> =>
+  chosen === 'gateway' && !endpoint.directOnly ? { route: 'gateway', via: 'gateway' } : { route: 'direct', via: endpoint.service }
+
 export function buildRequest(endpoint: Endpoint, values: FormValues, route: Route, confirmed = false): PreparedRequest {
   const errors = Object.values(validate(endpoint, values))
   if (errors.length) throw new Error(errors.join(' '))
@@ -47,22 +51,26 @@ export function buildRequest(endpoint: Endpoint, values: FormValues, route: Rout
 
   const path = endpoint.path.replace(/\{(\w+)\}/g, (_, name: string) => encodeURIComponent(values[name] ?? ''))
   const query = endpoint.fields
-    .filter((field) => field.in === 'query')
+    .filter((field) => field.in === 'query' && (field.required || values[field.name]?.trim()))
     .map((field) => `${encodeURIComponent(field.name)}=${encodeURIComponent(values[field.name] ?? '')}`)
     .join('&')
   const hasBody = endpoint.fields.some((field) => field.in === 'body')
   const headers: Record<string, string> = { Accept: ACCEPT[endpoint.accept] }
   if (hasBody) headers['Content-Type'] = 'application/json'
+  for (const field of endpoint.fields) {
+    const value = values[field.name]?.trim()
+    if (field.in === 'header' && value) headers[field.name] = value
+  }
+  const write = endpoint.signedBody ? writeCompactJson : writeJson
 
   return {
     label: endpoint.title,
     endpointId: endpoint.id,
     method: endpoint.method,
-    route,
-    via: route === 'gateway' ? 'gateway' : endpoint.service,
+    ...routeFor(endpoint, route),
     path: query ? `${path}?${query}` : path,
     headers,
-    body: hasBody ? writeJson(endpoint.buildBody?.(values) ?? buildFlatBody(endpoint, values)) : null,
+    body: hasBody ? write(endpoint.buildBody?.(values) ?? buildFlatBody(endpoint, values)) : null,
   }
 }
 
@@ -164,6 +172,28 @@ export function successObject(exchange: Exchange): Record<string, unknown> | nul
     : null
 }
 
+/** The parts of an RFC 9457 error that help a reader. The full body stays in the exchange. */
+export interface Problem {
+  detail: string | null
+  code: string | null
+  errors: [field: string, message: string][]
+  transactionId: string | null
+}
+
+/** Reads a ProblemDetail error, or null when the reply is a success or some other kind of error. */
+export function readProblem({ outcome }: Exchange): Problem | null {
+  if (outcome.kind !== 'response' || outcome.status < 400 || outcome.body.kind !== 'json') return null
+  const { value } = outcome.body
+  if (value === null || typeof value !== 'object' || Array.isArray(value)) return null
+  const body = value as Record<string, unknown>
+  const string = (item: unknown) => (typeof item === 'string' && item ? item : null)
+  const errors = body.errors !== null && typeof body.errors === 'object' && !Array.isArray(body.errors)
+    ? Object.entries(body.errors).map(([field, message]): [string, string] => [field, String(message)])
+    : []
+  const problem = { detail: string(body.detail), code: string(body.code), errors, transactionId: string(body.transactionId) }
+  return problem.detail || problem.code || errors.length ? problem : null
+}
+
 /** One-line result, used in lists and workflow messages. */
 export function describeOutcome(exchange: Exchange): string {
   const { outcome } = exchange
@@ -174,4 +204,15 @@ export function describeOutcome(exchange: Exchange): string {
     case 'timeout': return `No response in ${Math.round(outcome.afterMs / 1000)} s`
     case 'cancelled': return 'Cancelled'
   }
+}
+
+/** Like describeOutcome, but leads with the backend's own explanation when there is one. */
+export function explainOutcome(exchange: Exchange): string {
+  const problem = readProblem(exchange)
+  const outcome = describeOutcome(exchange)
+  if (!problem) return outcome
+  const detail = problem.detail?.replace(/\.$/, '')
+  const source = [outcome, problem.code].filter(Boolean).join(', ')
+  const fields = problem.errors.map(([field, message]) => `${field}: ${message}`).join('; ')
+  return `${detail ? `${detail} (${source})` : source}${fields ? ` [${fields}]` : ''}`
 }

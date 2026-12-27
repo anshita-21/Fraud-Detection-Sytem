@@ -1,7 +1,8 @@
 import { describe, expect, it, vi } from 'vitest'
 import { ENDPOINTS, getEndpoint, validate } from '../data/endpoints'
 import { stubFetch } from '../test/stubFetch'
-import { buildHealthRequest, buildRequest, parseBody, sendRequest } from './http'
+import { toPaise } from './decimal'
+import { buildHealthRequest, buildRequest, explainOutcome, parseBody, readProblem, sendRequest } from './http'
 
 const account = { accountNumber: '001234567890' }
 const money = { ...account, amount: '10.50' }
@@ -14,18 +15,18 @@ const cases: Record<string, [values: Record<string, string>, method: string, pat
   'get-balance': [account, 'GET', '/api/v1/accounts/001234567890/balance', null],
   'block-account': [account, 'PUT', '/api/v1/accounts/001234567890/block', null],
   deduct: [money, 'PUT', '/api/v1/accounts/001234567890/deduct?amount=10.50', null],
-  credit: [money, 'PUT', '/api/v1/accounts/001234567890/credit?amount=10.50', null],
+  credit: [{ ...money, operationId: 'a b&1' }, 'PUT', '/api/v1/accounts/001234567890/credit?amount=10.50&operationId=a%20b%261', null],
   transfer: [
-    { senderAccountNumber: '001234567890', receiverAccountNumber: '000000000002', amount: '9007199254740993.10', description: '' }, 'POST', '/api/v1/transactions/transfer',
-    '{"senderAccountNumber":"001234567890","receiverAccountNumber":"000000000002","amount":9007199254740993.10}',
+    { senderAccountNumber: '001234567890', receiverAccountNumber: '000000000002', amount: '9999999999999.10', description: '' }, 'POST', '/api/v1/transactions/transfer',
+    '{"senderAccountNumber":"001234567890","receiverAccountNumber":"000000000002","amount":9999999999999.10}',
   ],
   'get-transaction': [{ transactionId: 'a/b c?' }, 'GET', '/api/v1/transactions/a%2Fb%20c%3F', null],
   'sent-history': [account, 'GET', '/api/v1/transactions/account/001234567890', null],
   'verify-otp': [{ transactionId: 't-1', otp: '012345' }, 'POST', '/api/v1/transactions/t-1/verify?otp=012345', null],
   'create-order': [{ ...money, description: 'x' }, 'POST', '/api/v1/payments/create-order', '{"accountNumber":"001234567890","amount":10.50,"description":"x"}'],
   'payment-webhook': [
-    { event: 'payment.failed', orderId: 'order_1', paymentId: 'pay_1' }, 'POST', '/api/v1/payments/webhook',
-    '{"event":"payment.failed","payload":{"payment":{"entity":{"id":"pay_1","order_id":"order_1"}}}}',
+    { event: 'payment.failed', orderId: 'order_1', paymentId: 'pay_1', amount: '9999999999999.99' }, 'POST', '/api/v1/payments/webhook',
+    '{"event":"payment.failed","payload":{"payment":{"entity":{"id":"pay_1","order_id":"order_1","amount":999999999999999,"currency":"INR"}}}}',
   ],
 }
 
@@ -37,11 +38,24 @@ describe('request building', () => {
 
   it.each(Object.entries(cases))('%s', (id, [values, method, path, body]) => {
     const request = buildRequest(getEndpoint(id), values, 'gateway', true)
-    expect(request).toMatchObject({ method, path, via: 'gateway' })
+    expect(request).toMatchObject({ method, path, via: id === 'deduct' || id === 'credit' ? 'account' : 'gateway' })
     // Compared as text, ignoring layout, so lost digits or trailing zeros would show.
     expect(request.body && request.body.replace(/\n\s*/g, '').replace(/": /g, '":')).toBe(body)
     expect(request.headers['Content-Type']).toBe(body ? 'application/json' : undefined)
     expect(buildRequest(getEndpoint(id), values, 'direct', true)).toMatchObject({ path, via: getEndpoint(id).service })
+  })
+
+  it('sends the signature only when one is entered', () => {
+    const values = cases['payment-webhook']![0]
+    const headers = (signature: string) => buildRequest(getEndpoint('payment-webhook'), { ...values, 'X-Razorpay-Signature': signature }, 'direct', true).headers
+    expect(headers('')).not.toHaveProperty('X-Razorpay-Signature')
+    expect(headers('abc')).toHaveProperty('X-Razorpay-Signature', 'abc')
+    expect(() => headers('a\nb')).toThrow('without spaces')
+  })
+
+  it('converts rupees to paise exactly', () => {
+    expect(['0.01', '1.1', '19.99', '250', '90071992547409.93'].map(toPaise)).toEqual(['1', '110', '1999', '25000', '9007199254740993'])
+    expect(toPaise('1.001')).toBeNull()
   })
 
   it('always checks health directly', () => {
@@ -65,6 +79,8 @@ describe('validation', () => {
     [{ initialDeposit: '-5' }, ['initialDeposit']],
     [{ initialDeposit: '1e3' }, ['initialDeposit']],
     [{ initialDeposit: '0.01' }, []],
+    [{ initialDeposit: '0.001' }, ['initialDeposit']],
+    [{ initialDeposit: '10000000000000' }, ['initialDeposit']],
   ])('%j', (patch, expected) => expect(errors(patch)).toEqual(expected))
 })
 
@@ -93,6 +109,14 @@ describe('sending (stubbed fetch)', () => {
     expect((await sendRequest(request)).outcome).toMatchObject({ kind: 'unreachable', delivered: false })
     stubFetch(() => ({ unreachable: 'ECONNRESET' }))
     expect((await sendRequest(request)).outcome).toMatchObject({ kind: 'unreachable', delivered: 'unknown' })
+  })
+  it('reads problem replies, and leaves other errors alone', async () => {
+    stubFetch(() => ({ status: 409, type: 'application/problem+json', body: '{"detail":"Email already in use.","code":"DUPLICATE_EMAIL","errors":{"email":"taken"}}' }))
+    const exchange = await sendRequest(request)
+    expect(readProblem(exchange)).toEqual({ detail: 'Email already in use.', code: 'DUPLICATE_EMAIL', errors: [['email', 'taken']], transactionId: null })
+    expect(explainOutcome(exchange)).toBe('Email already in use (HTTP 409, DUPLICATE_EMAIL) [email: taken]')
+    stubFetch(() => ({ status: 500, body: '{"status":500,"error":"Internal Server Error"}' }))
+    expect(readProblem(await sendRequest(request))).toBeNull()
   })
   it('reports a missing proxy, a network error and a timeout', async () => {
     vi.stubGlobal('fetch', async () => new Response('<html>'))

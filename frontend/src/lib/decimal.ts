@@ -31,6 +31,15 @@ export function compareDecimals(a: string, b: string): -1 | 0 | 1 | null {
   return left < right ? -1 : left > right ? 1 : 0
 }
 
+/** Rupees to whole paise, or null when the value is not a decimal or has a fraction of a paisa. */
+export function toPaise(rupees: string): string | null {
+  const value = parse(rupees)
+  if (!value) return null
+  const [units, , scale] = align(value, { units: 0n, scale: 2 })
+  const perPaisa = 10n ** BigInt(scale - 2)
+  return units % perPaisa === 0n ? (units / perPaisa).toString() : null
+}
+
 /** a - b as an exact decimal string, or null when either value is not a decimal. */
 export function subtractDecimals(a: string, b: string): string | null {
   const x = parse(a)

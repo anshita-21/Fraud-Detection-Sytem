@@ -1,7 +1,7 @@
 import { getEndpoint, type FormValues } from '../data/endpoints'
 import type { Route } from '../data/services'
 import { compareDecimals, subtractDecimals } from './decimal'
-import { buildRequest, describeOutcome, isSuccess, successObject, type Exchange, type PreparedRequest, type SendOptions } from './http'
+import { buildRequest, explainOutcome, isSuccess, readProblem, successObject, type Exchange, type PreparedRequest, type SendOptions } from './http'
 
 export interface AccountSnapshot {
   accountNumber: string
@@ -17,6 +17,9 @@ export interface TransactionSnapshot {
   amount: string
   receiver: string
   failureReason: string | null
+  /** The transfer is FLAGGED but the refund has not gone through yet. */
+  refundPending: boolean
+  refundedAt: string | null
   createdAt: string
 }
 
@@ -53,7 +56,7 @@ export interface Settlement {
 
 export type WorkflowResult =
   | { kind: 'not-sent'; reason: string }
-  | { kind: 'rejected'; detail: string; delivered: boolean; before: Context['before']; after: Settlement; input: TransferInput }
+  | { kind: 'rejected'; detail: string; delivered: boolean; refused: boolean; transactionId: string | null; before: Context['before']; after: Settlement; input: TransferInput }
   | { kind: 'otp-required'; context: Context; problem: string | null }
   | { kind: 'timeout'; context: Context; waitedMs: number; lastError: string | null; after: Settlement }
   | { kind: 'final'; context: Context; after: Settlement }
@@ -71,7 +74,8 @@ function toTransaction(body: Record<string, unknown>): TransactionSnapshot | nul
   if (!body.id || !body.status) return null
   return {
     id: text(body.id), status: text(body.status), amount: text(body.amount), receiver: text(body.receiverAccountNumber),
-    failureReason: text(body.failureReason) || null, createdAt: text(body.createdAt),
+    failureReason: text(body.failureReason) || null,
+    refundPending: body.refundPending === true, refundedAt: text(body.refundedAt) || null, createdAt: text(body.createdAt),
   }
 }
 
@@ -149,7 +153,7 @@ export async function waitForStatus(deps: WorkflowDeps, start: Context): Promise
     if (remaining <= 0) break
     const exchange = await call(deps, 'get-transaction', { transactionId: context.transaction.id }, remaining)
     const transaction = readTransaction(exchange)
-    lastError = transaction ? null : describeOutcome(exchange)
+    lastError = transaction ? null : explainOutcome(exchange)
     if (transaction) context = { ...context, transaction }
     const result = await conclude(deps, context)
     if (result) return result
@@ -166,11 +170,11 @@ export async function runTransfer(deps: WorkflowDeps, input: TransferInput): Pro
   const senderExchange = await getAccount(deps, input.sender)
   const sender = readAccount(senderExchange)
   if (deps.signal.aborted) return { kind: 'cancelled' }
-  if (!sender) return { kind: 'not-sent', reason: `The sender account could not be read: ${describeOutcome(senderExchange)}.` }
+  if (!sender) return { kind: 'not-sent', reason: `The sender account could not be read: ${explainOutcome(senderExchange)}.` }
   const receiverExchange = await getAccount(deps, input.receiver)
   const receiver = readAccount(receiverExchange)
   if (deps.signal.aborted) return { kind: 'cancelled' }
-  if (!receiver) return { kind: 'not-sent', reason: `The receiver account could not be read: ${describeOutcome(receiverExchange)}.` }
+  if (!receiver) return { kind: 'not-sent', reason: `The receiver account could not be read: ${explainOutcome(receiverExchange)}.` }
   const before = { sender, receiver }
 
   deps.onStage?.('sending transfer', null)
@@ -181,15 +185,23 @@ export async function runTransfer(deps: WorkflowDeps, input: TransferInput): Pro
   if (!transaction) {
     if (deps.signal.aborted) return { kind: 'cancelled' }
     const delivered = !(exchange.outcome.kind === 'unreachable' && exchange.outcome.delivered === false)
+    const problem = readProblem(exchange)
+    const status = exchange.outcome.kind === 'response' ? exchange.outcome.status : 0
+    // A 4xx other than a timeout is a definite no. So is this one 503 code, sent before anything is saved.
+    // Any other 503 (database down, for example) may have saved the transfer, so its outcome is unknown.
+    const refused = (status >= 400 && status < 500 && status !== 408) || (status === 503 && problem?.code === 'ACCOUNT_SERVICE_UNAVAILABLE')
     deps.onStage?.('checking balances', null)
-    return { kind: 'rejected', detail: describeOutcome(exchange), delivered, before, after: await settle(deps, input), input }
+    return {
+      kind: 'rejected', detail: explainOutcome(exchange), delivered, refused, transactionId: problem?.transactionId ?? null,
+      before, after: await settle(deps, input), input,
+    }
   }
   const context = { input, before, transaction }
   return (await conclude(deps, context)) ?? waitForStatus(deps, context)
 }
 
 export async function submitOtp(deps: WorkflowDeps, context: Context, otp: string): Promise<WorkflowResult> {
-  // The server does not guard against verifying a transfer in another state, so check first.
+  // The transfer may have expired or changed while the user was typing, so show its real status instead of a 409.
   const check = readTransaction(await call(deps, 'get-transaction', { transactionId: context.transaction.id }))
   if (deps.signal.aborted) return { kind: 'cancelled' }
   if (!check) return { kind: 'otp-required', context, problem: 'The status could not be re-read, so the OTP was not sent.' }
@@ -199,10 +211,12 @@ export async function submitOtp(deps: WorkflowDeps, context: Context, otp: strin
   const exchange = await call(deps, 'verify-otp', { transactionId: check.id, otp }, undefined, true)
   if (deps.signal.aborted) return { kind: 'cancelled' }
   // On an error the server may still have acted, so trust a fresh read over the failed response.
-  const latest = readTransaction(exchange) ?? readTransaction(await call(deps, 'get-transaction', { transactionId: check.id })) ?? check
-  const next = { ...context, transaction: latest }
+  const latest = readTransaction(exchange) ?? readTransaction(await call(deps, 'get-transaction', { transactionId: check.id }))
+  const next = { ...context, transaction: latest ?? check }
+  const malformed = exchange.outcome.kind === 'response' && exchange.outcome.status === 400
+  if (!latest) return { kind: 'otp-required', context: next, problem: `Verification did not go through: ${explainOutcome(exchange)}. The status could not be re-read, so the attempt may have been used.` }
   if (latest.status === 'PENDING_VERIFICATION') {
-    return { kind: 'otp-required', context: next, problem: `Verification did not go through: ${describeOutcome(exchange)}. The transfer is still PENDING_VERIFICATION.` }
+    return { kind: 'otp-required', context: next, problem: `Verification did not go through: ${explainOutcome(exchange)}. The transfer is still PENDING_VERIFICATION.${malformed ? ' Your one attempt was not used.' : ''}` }
   }
   return (await conclude(deps, next)) ?? waitForStatus(deps, next)
 }
@@ -211,7 +225,8 @@ export interface Report {
   tone: 'success' | 'warning' | 'error'
   title: string
   lines: string[]
-  issues: string[]
+  /** Something is still expected to change, so reading the transaction again is useful. */
+  canRecheck: boolean
 }
 
 function balanceLine(who: string, before: AccountSnapshot, after: AccountSnapshot | null): string {
@@ -226,55 +241,67 @@ function moved(before: AccountSnapshot, after: AccountSnapshot | null): string |
   return after && subtractDecimals(after.balance, before.balance)
 }
 
+function reportRejected({ detail, refused, delivered, transactionId }: Extract<WorkflowResult, { kind: 'rejected' }>, balances: string[]): Report {
+  const report = (title: string, line?: string): Report => ({ tone: 'error', title: `${title}: ${detail}`, lines: line ? [line, ...balances] : balances, canRecheck: false })
+  if (!delivered) return report('Transfer not sent')
+  if (!refused) {
+    return report('Transfer outcome is unknown', 'The transfer may have been saved, and a saved transfer is retried even if the sender has not been debited yet. Check the sent transfers before trying again.')
+  }
+  return report('Transfer refused', transactionId
+    ? `The debit was refused, so no money was taken. Transaction ${transactionId} records the attempt.`
+    : 'The backend refused it before saving a transfer or moving money.')
+}
+
+const WAITING: Record<string, string> = {
+  PENDING: 'The debit is not confirmed yet. The backend keeps retrying it and cannot debit twice, so do not send the transfer again.',
+  PROCESSING: 'The sender has been debited and the fraud check has not finished. Check that Kafka and the fraud detection service are running. If the check stays unfinished for about 10 minutes, the backend flags the transfer and starts a refund.',
+}
+
 /** Turns what was observed into words. Success requires COMPLETED and a matching receiver credit. */
 export function reportResult(result: Extract<WorkflowResult, { kind: 'rejected' | 'timeout' | 'final' }>): Report {
-  const before = result.kind === 'rejected' ? result.before : result.context.before
-  const input = result.kind === 'rejected' ? result.input : result.context.input
+  const { before, input } = result.kind === 'rejected' ? result : result.context
   const { after } = result
   const lines = [balanceLine('Sender', before.sender, after.sender), balanceLine('Receiver', before.receiver, after.receiver)]
   if (after.sender && after.sender.status !== before.sender.status) lines.push(`Sender account status is now ${after.sender.status}.`)
 
-  if (result.kind === 'rejected') {
-    const senderChange = moved(before.sender, after.sender)
-    if (!result.delivered) return { tone: 'error', title: `Transfer not sent: ${result.detail}`, lines, issues: [] }
-    lines.unshift(
-      senderChange !== null && compareDecimals(senderChange, '0') === 0
-        ? 'No transaction was returned and the sender was not debited at the time of this check.'
-        : 'No transaction was returned, but the debit happens before the transfer is saved, so money may have moved. Check the sent transfers before trying again.',
-    )
-    return { tone: 'error', title: `Transfer failed or its outcome is unknown: ${result.detail}`, lines, issues: ['D17', 'D15'] }
-  }
+  if (result.kind === 'rejected') return reportRejected(result, lines)
 
-  const { status, failureReason } = result.context.transaction
+  const { status, failureReason, refundPending, refundedAt } = result.context.transaction
   if (result.kind === 'timeout') {
-    const debit = moved(before.sender, after.sender)
-    const debited = debit !== null && compareDecimals(debit, `-${input.amount}`) === 0
-    lines.unshift(
-      `The last status seen was ${status}, after waiting ${Math.round(result.waitedMs / 1000)} s.`,
-      debited
-        ? 'The sender has already been debited. The transfer has not been confirmed.'
-        : 'The backend debits the sender before it returns a transfer, so treat the sender as debited. The transfer has not been confirmed.',
-    )
+    lines.unshift(`The last status seen was ${status}, after waiting ${Math.round(result.waitedMs / 1000)} s.`, WAITING[status] ?? 'The transfer has not been confirmed.')
     if (result.lastError) lines.push(`The most recent status check failed: ${result.lastError}.`)
-    return { tone: 'warning', title: `Not completed: still ${status}`, lines, issues: ['D1', 'D2'] }
+    return { tone: 'warning', title: `Not finished: still ${status}`, lines, canRecheck: true }
   }
 
   if (status === 'COMPLETED') {
     const credit = moved(before.receiver, after.receiver)
     if (credit !== null && compareDecimals(credit, input.amount) === 0) {
-      return { tone: 'success', title: 'Transfer COMPLETED and receiver credited', lines, issues: [] }
+      return { tone: 'success', title: 'Transfer COMPLETED and receiver credited', lines, canRecheck: false }
     }
     const unchanged = credit !== null && compareDecimals(credit, '0') === 0
-    if (credit !== null && !unchanged) lines.push(`The receiver was expected to change by +${input.amount}. Other activity on the account could explain the difference.`)
+    if (unchanged) lines.push('The credit is a separate step after COMPLETED and is retried if it fails, so it may still arrive.')
+    else if (credit !== null) lines.push(`The receiver was expected to change by +${input.amount}. Other activity on the account could explain the difference.`)
     return {
       tone: 'warning',
       title: credit === null ? 'Transfer COMPLETED, receiver credit not checked' : unchanged ? 'Transfer COMPLETED, but no receiver credit seen yet' : 'Transfer COMPLETED, but the receiver balance does not match',
-      lines, issues: unchanged ? ['D3'] : ['D11', 'D14'],
+      lines, canRecheck: credit === null || unchanged,
     }
   }
+
   if (failureReason) lines.unshift(`Reason given by the backend: ${failureReason}`)
-  if (status === 'FLAGGED') lines.push('If the OTP was wrong, the sender’s account is blocked asynchronously, so its status may change shortly.')
-  return { tone: 'error', title: `Transfer ${status}, not completed`, lines, issues: [] }
+  if (status === 'FAILED') {
+    lines.unshift('No money was taken from the sender.')
+    return { tone: 'error', title: 'Transfer FAILED: the debit was refused', lines, canRecheck: false }
+  }
+  lines.unshift(refundPending
+    ? 'The sender has not been refunded yet. The backend is still retrying the refund.'
+    : refundedAt ? `The backend refunded the sender at ${refundedAt}.` : 'The backend has not confirmed a refund.')
+  lines.push('A wrong OTP also blocks the sender’s account. That happens separately, so its status may change shortly.')
+  return {
+    tone: 'error',
+    title: refundPending ? 'Transfer FLAGGED, refund still pending' : refundedAt ? 'Transfer FLAGGED, sender refunded' : 'Transfer FLAGGED, not completed',
+    lines, canRecheck: !refundedAt,
+  }
 }
 
 export type { Context as WorkflowContext }

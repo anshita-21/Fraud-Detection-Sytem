@@ -1,6 +1,5 @@
-import { findIssue } from '../data/knownIssues'
 import { serviceName } from '../data/services'
-import { describeOutcome, isSuccess, type Exchange, type PreparedRequest } from '../lib/http'
+import { describeOutcome, isSuccess, type Exchange, type PreparedRequest, type Problem } from '../lib/http'
 
 export function Method({ children }: { children: string }) {
   return <span className={`method method-${children.toLowerCase()}`}>{children}</span>
@@ -17,18 +16,12 @@ export function OutcomeLabel({ exchange }: { exchange: Exchange }) {
   return <span className={`outcome ${ok ? 'is-ok' : 'is-bad'}`}><span aria-hidden="true">{ok ? '✓' : '✕'}</span> {describeOutcome(exchange)}</span>
 }
 
-/** Links to issues that are still listed; renders nothing once their entries are deleted. */
-export function IssueLinks({ ids }: { ids: readonly string[] | undefined }) {
-  const issues = (ids ?? []).flatMap((id) => findIssue(id) ?? [])
-  if (!issues.length) return null
+/** The readable part of a ProblemDetail error. */
+export function ProblemSummary({ problem }: { problem: Problem }) {
   return (
-    <div className="issue-links">
-      <span className="small-label">Known issues</span>
-      <ul>
-        {issues.map((issue) => (
-          <li key={issue.id}><a href={`#/issues/${issue.id}`}>{issue.id}: {issue.title}</a></li>
-        ))}
-      </ul>
-    </div>
+    <>
+      {problem.detail && <strong>{problem.detail}</strong>} {problem.code && <code>{problem.code}</code>}
+      {problem.errors.length > 0 && <ul>{problem.errors.map(([field, message]) => <li key={field}><code>{field}</code>: {message}</li>)}</ul>}
+    </>
   )
 }

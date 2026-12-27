@@ -15,11 +15,15 @@ services:
     image: mysql:8.0
     container_name: mysql
     environment:
-      MYSQL_ROOT_PASSWORD: root
+      MYSQL_ROOT_PASSWORD: ${MYSQL_ROOT_PASSWORD:?copy .env.example to .env and set MYSQL_ROOT_PASSWORD}
+      MYSQL_USER: fds_app
+      MYSQL_PASSWORD: ${DB_PASSWORD:?copy .env.example to .env and set DB_PASSWORD}
     ports:
       - "3306:3306"
     volumes:
       - mysql-data:/var/lib/mysql
+      # creates the databases, only on the first start with an empty mysql-data volume
+      - ./docker/mysql/init:/docker-entrypoint-initdb.d:ro
     networks:
       - banking-network
 

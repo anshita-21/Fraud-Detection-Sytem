@@ -2,6 +2,7 @@ package com.banking.frauddetectionservice.service;
 
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.kafka.annotation.KafkaListener;
 import org.springframework.messaging.handler.annotation.Payload;
 import org.springframework.stereotype.Service;
 
@@ -15,18 +16,16 @@ public class FraudDetectionEventConsumer {
     private final FraudDetectionService fraudDetectionService;
 
     /**
-     * Listens tp transaction.initiated topic
+     * Listens to transaction.initiated topic
      * Every transaction goes through fraud check before completing
+     * Exceptions are not caught here: KafkaErrorHandlingConfig retries and then dead-letters the record
      * @param payload
      */
-    
-    public void consumeTransactionInitiated ( @Payload Map<String, Object> payload){
+    @KafkaListener(topics = "transaction.initiated")
+    public void consumeTransactionInitiated(@Payload Map<String, Object> payload) {
         log.info("Received transaction initiated event for fraud check: {}", payload.get("transactionId"));
-        
-        try{
-            //this method is responsible to check the payload from @payload object payload received from kakfa 
-            fraudDetectionService.checkTransaction(payload);
-        }
-        catch (Exception e){}
+
+        //this method is responsible to check the payload from @payload object payload received from kafka
+        fraudDetectionService.checkTransaction(payload);
     }
 }

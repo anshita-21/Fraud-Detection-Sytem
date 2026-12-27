@@ -5,15 +5,26 @@ spring:
     redis:
       host: localhost
       port: 6379
+  cloud:
+    openfeign:
+      client:
+        config:
+          default:
+            connect-timeout: 2000
+            read-timeout: 5000
   kafka:
     bootstrap-servers: localhost:9092
     consumer:
       group-id: fraud-service-group
       auto-offset-reset: earliest
       key-deserializer: org.apache.kafka.common.serialization.StringDeserializer
-      value-deserializer: org.springframework.kafka.support.serializer.JsonDeserializer
+      value-deserializer: org.springframework.kafka.support.serializer.ErrorHandlingDeserializer
       properties:
         spring:
+          deserializer:
+            value:
+              delegate:
+                class: org.springframework.kafka.support.serializer.JacksonJsonDeserializer
           json:
             trusted:
               packages: "*"
@@ -25,7 +36,7 @@ spring:
                 type: java.util.HashMap
     producer:
       key-serializer: org.apache.kafka.common.serialization.StringSerializer
-      value-serializer: org.springframework.kafka.support.serializer.JsonSerializer
+      value-serializer: org.springframework.kafka.support.serializer.JacksonJsonSerializer
 
 server:
   port: 8084
@@ -33,7 +44,7 @@ server:
 # Account service url for feign client
 account:
   service:
-    url: http://localhost:8001
+    url: ${ACCOUNT_SERVICE_URL:http://localhost:8081}
 
 fraud:
   max-transactions-per-minute: 5

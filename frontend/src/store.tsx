@@ -1,7 +1,7 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import type { FormValues } from './data/endpoints'
 import type { Route, Targets } from './data/services'
-import { sendRequest, successObject, type Exchange, type PreparedRequest, type SendOptions } from './lib/http'
+import { readProblem, sendRequest, successObject, type Exchange, type PreparedRequest, type SendOptions } from './lib/http'
 
 export interface HistoryEntry {
   id: number
@@ -51,6 +51,9 @@ export function useConsole(): Console {
 function collectIds(history: HistoryEntry[]): KnownIds {
   const found = { account: new Set<string>(), transaction: new Set<string>(), order: new Set<string>() }
   for (const { exchange } of history) {
+    // A refused debit leaves a FAILED transfer that can still be looked up.
+    const failedId = readProblem(exchange)?.transactionId
+    if (failedId) found.transaction.add(failedId)
     const body = successObject(exchange)
     if (!body) continue
     if (typeof body.accountNumber === 'string') found.account.add(body.accountNumber)

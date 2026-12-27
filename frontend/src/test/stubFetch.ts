@@ -4,6 +4,7 @@ export interface StubCall {
   method: string
   url: string
   body: string | null
+  headers: Record<string, string>
 }
 export type StubReply = { status?: number; body?: string; type?: string; unreachable?: string }
 
@@ -20,7 +21,7 @@ export function stubFetch(reply: (call: StubCall) => StubReply): StubCall[] {
   const calls: StubCall[] = []
   vi.stubGlobal('fetch', async (url: string, init: RequestInit = {}) => {
     if (url === '/proxy/_targets') return new Response(JSON.stringify(TARGETS))
-    const call = { method: init.method ?? 'GET', url, body: (init.body as string | undefined) ?? null }
+    const call = { method: init.method ?? 'GET', url, body: (init.body as string | undefined) ?? null, headers: { ...(init.headers as Record<string, string> | undefined) } }
     calls.push(call)
     const { status = 200, body = '', type = 'application/json', unreachable } = reply(call)
     if (unreachable) {

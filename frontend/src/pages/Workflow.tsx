@@ -1,9 +1,9 @@
 import { useEffect, useRef, useState, type FormEvent, type ReactNode } from 'react'
-import { IssueLinks, OutcomeLabel, RouteBadge } from '../components/bits'
+import { OutcomeLabel, ProblemSummary, RouteBadge } from '../components/bits'
 import { Fields } from '../components/Fields'
 import { fieldError, getEndpoint, validate, type FormValues } from '../data/endpoints'
 import { compareDecimals } from '../lib/decimal'
-import { buildRequest, type Exchange } from '../lib/http'
+import { buildRequest, readProblem, type Exchange } from '../lib/http'
 import {
   readAccount, reportResult, runTransfer, submitOtp, waitForStatus,
   type AccountSnapshot, type Stage, type TransactionSnapshot, type WorkflowDeps, type WorkflowResult,
@@ -38,6 +38,7 @@ function AccountStep({ role, account, onReady, disabled }: { role: Role; account
   const endpoint = mode === 'create' ? createEndpoint : lookupEndpoint
   const values = mode === 'create' ? draft : lookup
   const title = role === 'sender' ? 'Sender' : 'Receiver'
+  const problem = failure && readProblem(failure)
 
   if (account) {
     return (
@@ -80,8 +81,9 @@ function AccountStep({ role, account, onReady, disabled }: { role: Role; account
         {failure && (
           <div className="notice notice-error" role="alert">
             <OutcomeLabel exchange={failure} />. {mode === 'create'
-              ? 'The account was not confirmed as created. If this is a 500, the email may already be in use.'
-              : 'The account could not be read. Check the number.'}{' '}
+              ? 'The account was not confirmed as created.'
+              : 'The account could not be read.'}{' '}
+            {problem && <><ProblemSummary problem={problem} />{' '}</>}
             <a href="#/history">See the full response in history</a>
           </div>
         )}
@@ -152,7 +154,7 @@ export function Workflow() {
 
   const same = sender && receiver && sender.accountNumber === receiver.accountNumber
   const amountError = fieldError(amountField, amount)
-  const amountTooHigh = !amountError && sender && compareDecimals(amount, sender.balance) !== -1
+  const amountTooHigh = !amountError && sender && compareDecimals(amount, sender.balance) === 1
   const otpError = otp ? fieldError(otpField, otp) : null
   const context = result && 'context' in result ? result.context : null
   const report = result && (result.kind === 'final' || result.kind === 'timeout' || result.kind === 'rejected') ? reportResult(result) : null
@@ -176,7 +178,7 @@ export function Workflow() {
           <AccountStep role="sender" account={sender} onReady={setSender} disabled={busy || result !== null} />
           <AccountStep role="receiver" account={receiver} onReady={setReceiver} disabled={busy || result !== null} />
         </div>
-        {same && <p className="notice notice-error" role="alert">Sender and receiver must be different accounts for the balance checks to mean anything.</p>}
+        {same && <p className="notice notice-error" role="alert">Sender and receiver must be different accounts.</p>}
       </Step>
 
       <Step number={2} title="Send the transfer" active={Boolean(sender && receiver)}>
@@ -195,8 +197,8 @@ export function Workflow() {
                 <input id="flow-amount" inputMode="decimal" autoComplete="off" value={amount} disabled={busy || result !== null} aria-invalid={amountError ? true : undefined} aria-describedby="flow-amount-help" onChange={(event) => setAmount(event.target.value)} />
                 <p id="flow-amount-help" className={amountError ? 'field-error' : 'hint'}>
                   {amountError ? `Error: ${amountError}` : amountTooHigh
-                    ? 'Note: the server only accepts amounts strictly less than the balance.'
-                    : 'Small amounts should pass the fraud check. An amount close to the full balance is designed to ask for an OTP.'}
+                    ? 'Note: this is more than the sender’s balance, so the transfer should be refused.'
+                    : 'Small amounts should pass the fraud check. An amount above 90% of the balance should ask for an OTP.'}
                 </p>
               </div>
               <div className="field">
@@ -216,6 +218,7 @@ export function Workflow() {
               {progress.stage[0]!.toUpperCase() + progress.stage.slice(1)}…
               {progress.transaction && <> Last status: <strong>{progress.transaction.status}</strong>.</>}
               {progress.stage === 'waiting for status' && ' Checking every 2 seconds, for up to 30.'}
+              {progress.transaction?.status === 'PENDING' && ' The debit is not confirmed yet; the backend is retrying it.'}
             </p>
           )}
           {!busy && !result && <p className="muted">Starts after the transfer is sent.</p>}
@@ -229,8 +232,8 @@ export function Workflow() {
 
       {result?.kind === 'otp-required' && (
         <Step number={4} title="Enter the OTP" active>
-          <p className="notice notice-error"><strong>You have one attempt.</strong> A wrong OTP is designed to refund the sender, mark the transfer FLAGGED and block the sender’s account. No endpoint can unblock it. The OTP expires after 5 minutes.</p>
-          <p>The backend is meant to write the OTP to the notification service’s log.</p>
+          <p className="notice notice-error"><strong>You have one attempt.</strong> A wrong OTP marks the transfer FLAGGED, starts a refund and blocks the sender’s account. No endpoint can unblock it.</p>
+          <p>Read the OTP from the notification service’s log. It expires after 5 minutes; the transfer is then flagged and refunded, but the account is not blocked.</p>
           <form
             className="otp"
             noValidate
@@ -247,7 +250,6 @@ export function Workflow() {
             <button type="submit" className="primary" disabled={busy || Boolean(fieldError(otpField, otp))}>Verify OTP</button>
           </form>
           {result.problem && <p className="notice notice-error" role="alert">{result.problem}</p>}
-          <IssueLinks ids={['D5', 'D4']} />
         </Step>
       )}
 
@@ -258,13 +260,12 @@ export function Workflow() {
               <strong>{report.tone === 'success' ? 'Success' : report.tone === 'warning' ? 'Warning' : 'Error'}: {report.title}</strong>
               <ul>{report.lines.map((line) => <li key={line}>{line}</li>)}</ul>
             </div>
-            <IssueLinks ids={report.issues} />
             {'after' in result! && <SentTransfers history={result.after.history} />}
           </>
         )}
         {result && !busy && (
           <div className="actions">
-            {result.kind === 'timeout' && <button type="button" className="primary" onClick={() => void run((deps) => waitForStatus(deps, result.context))}>Keep waiting</button>}
+            {context && report?.canRecheck && <button type="button" className="primary" onClick={() => void run((deps) => waitForStatus(deps, context))}>{result.kind === 'timeout' ? 'Keep waiting' : 'Check again'}</button>}
             {result.kind !== 'otp-required' && <button type="button" onClick={newTransfer}>New transfer, same accounts</button>}
             <button type="button" onClick={startOver}>Start over</button>
           </div>

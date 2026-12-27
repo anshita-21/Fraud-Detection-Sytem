@@ -1,9 +1,9 @@
 import type { ReactNode } from 'react'
 import { ENDPOINTS } from '../data/endpoints'
 import { serviceName } from '../data/services'
-import { isSuccess, targetUrl, type Exchange, type ParsedBody, type PreparedRequest } from '../lib/http'
+import { isSuccess, readProblem, targetUrl, type Exchange, type ParsedBody, type PreparedRequest } from '../lib/http'
 import { useConsole } from '../store'
-import { IssueLinks, Method, OutcomeLabel, RouteBadge } from './bits'
+import { Method, OutcomeLabel, ProblemSummary, RouteBadge } from './bits'
 
 function Headers({ rows }: { rows: [string, string][] }) {
   if (!rows.length) return <p className="muted">None</p>
@@ -54,11 +54,11 @@ function failureText(exchange: Exchange, target: string): ReactNode {
 function statusHint({ request, outcome }: Exchange): string | null {
   if (outcome.kind !== 'response') return null
   if (outcome.status === 429) return 'The gateway rate limit was exceeded. Wait a second and try again.'
-  if (outcome.status === 400) return 'The request was rejected as invalid. The backend does not say which field.'
   if (outcome.status >= 500 && request.endpointId) {
-    return request.route === 'gateway'
-      ? 'This can be a business error such as not found, or the gateway failing to reach the service or Redis. Check the service’s health, or try the direct route.'
-      : 'The backend uses 500 for business errors too, such as not found or insufficient balance. The reason is in the service log.'
+    const processed = request.method === 'GET' ? '' : ' The request may still have been processed.'
+    return (request.route === 'gateway'
+      ? 'There is no explanation in the reply. The gateway may not be able to reach the service or Redis. Check their health, or try the direct route.'
+      : 'There is no explanation in the reply. The reason should be in the service’s log.') + processed
   }
   return null
 }
@@ -67,7 +67,8 @@ function ResponseDetails({ exchange }: { exchange: Exchange }) {
   const { targets } = useConsole()
   const { request, outcome } = exchange
   const endpoint = ENDPOINTS.find((item) => item.id === request.endpointId)
-  const hint = statusHint(exchange)
+  const problem = readProblem(exchange)
+  const hint = problem ? null : statusHint(exchange)
   return (
     <section className="panel" aria-label="Response">
       <div className="panel-head">
@@ -78,12 +79,12 @@ function ResponseDetails({ exchange }: { exchange: Exchange }) {
       <div role="status">
         <p className="status-line"><OutcomeLabel exchange={exchange} /></p>
         {outcome.kind !== 'response' && <p className="notice notice-error">{failureText(exchange, targets?.[request.via] ?? 'its configured URL')}</p>}
+        {problem && <div className="notice notice-error"><ProblemSummary problem={problem} /></div>}
         {hint && <p className="notice notice-warning">{hint}</p>}
         {isSuccess(exchange) && endpoint?.successNote && <p className="notice notice-warning">{endpoint.successNote}</p>}
       </div>
       {outcome.kind === 'response' && (
         <>
-          {outcome.status >= 500 && request.endpointId && <IssueLinks ids={['D17']} />}
           <h3>Body <span className="muted">({BODY_KIND[outcome.body.kind]})</span></h3>
           {outcome.body.kind === 'empty' ? <p className="muted">Empty</p> : <pre tabIndex={0}>{outcome.body.text}</pre>}
           <h3>Headers</h3>

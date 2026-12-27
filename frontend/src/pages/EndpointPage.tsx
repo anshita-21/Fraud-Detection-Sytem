@@ -1,10 +1,10 @@
 import { useState, type FormEvent } from 'react'
-import { IssueLinks, Method, RouteBadge } from '../components/bits'
+import { Method, RouteBadge } from '../components/bits'
 import { ExchangePanel } from '../components/ExchangePanel'
 import { Fields } from '../components/Fields'
 import { initialValues, validate, type Endpoint, type FormValues } from '../data/endpoints'
 import { serviceName } from '../data/services'
-import { buildRequest, targetUrl } from '../lib/http'
+import { buildRequest, routeFor, targetUrl } from '../lib/http'
 import { useConsole } from '../store'
 
 export function EndpointPage({ endpoint }: { endpoint: Endpoint }) {
@@ -16,10 +16,11 @@ export function EndpointPage({ endpoint }: { endpoint: Endpoint }) {
   const errors = validate(endpoint, values)
   const valid = Object.keys(errors).length === 0
   const blocked = Boolean(endpoint.confirm) && !confirmed
-  const via = route === 'gateway' ? 'gateway' : endpoint.service
-  const preview = valid
-    ? targetUrl(buildRequest(endpoint, values, route, true), targets)
-    : `${targets?.[via] ?? `(${via})`}${endpoint.path}`
+  const destination = routeFor(endpoint, route)
+  const prepared = valid ? buildRequest(endpoint, values, route, true) : null
+  const preview = prepared
+    ? targetUrl(prepared, targets)
+    : `${targets?.[destination.via] ?? `(${destination.via})`}${endpoint.path}`
 
   // Confirmation covers one request with these exact values.
   const change = (next: FormValues) => {
@@ -45,13 +46,14 @@ export function EndpointPage({ endpoint }: { endpoint: Endpoint }) {
       </header>
       {endpoint.testOnly && (
         <div className="notice notice-error">
-          <strong>This is a testing tool, not a payment.</strong> It marks a stored order as paid or failed without any real money moving. The backend
-          replies 200 whether or not it updated anything, and there is no endpoint to check the result. Use it only on test data.
+          <strong>This is a testing tool, not a payment.</strong> It marks a stored order as paid or failed without any real money moving. There is
+          no endpoint to read the payment back. Use it only on test data.
         </div>
       )}
       <div className="columns">
         <form className={`panel ${endpoint.testOnly ? 'panel-test' : ''}`} onSubmit={submit} noValidate>
-          <div className="panel-head"><h2>Send a request</h2><RouteBadge request={{ route, via }} /></div>
+          <div className="panel-head"><h2>Send a request</h2><RouteBadge request={destination} /></div>
+          {endpoint.directOnly && <p className="hint">{endpoint.directOnly} Requests always go straight to the {serviceName(endpoint.service).toLowerCase()}.</p>}
           <Fields endpoint={endpoint} values={values} onChange={change} showAll={attempted} />
           {endpoint.confirm && (
             <label className="check">
@@ -59,12 +61,19 @@ export function EndpointPage({ endpoint }: { endpoint: Endpoint }) {
               <span>{endpoint.confirm}</span>
             </label>
           )}
+          {endpoint.signedBody && (
+            <div>
+              <h3>Exact body to sign and send</h3>
+              {prepared
+                ? <><pre className="exact-body" tabIndex={0} aria-label="Exact body">{prepared.body}</pre><p className="hint">One line, with no line break at the end.</p></>
+                : <p className="hint">Shown once the fields are valid.</p>}
+            </div>
+          )}
           <p className="hint">Will call <code>{preview}</code></p>
           <button type="submit" className="primary" disabled={blocked || Boolean(slot?.pending)}>
             {slot?.pending ? 'Sending…' : endpoint.testOnly ? 'Send test webhook' : endpoint.title}
           </button>
           {endpoint.notes?.length ? <ul className="notes">{endpoint.notes.map((note) => <li key={note}>{note}</li>)}</ul> : null}
-          <IssueLinks ids={endpoint.issues} />
         </form>
         <div className="stack">
           <ExchangePanel pending={slot?.pending} exchange={slot?.exchange} onCancel={() => cancelSlot(endpoint.id)} />
