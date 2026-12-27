@@ -1,84 +1,127 @@
 # Fraud Detection System (FDS)
 
-A development prototype of a banking backend: six Spring Boot services that create accounts, move money between them, check each transfer for fraud, and create Razorpay payment orders. A React console in `frontend/` lets you call every implemented endpoint and walk through a transfer.
+A banking backend built as six Spring Boot services. It opens accounts, moves money between them, checks every transfer for fraud, asks for a one-time password (OTP) when a transfer looks suspicious, and creates Razorpay payment orders. A React console in `frontend/` lets you try every endpoint.
 
-It is not production-ready. There is no authentication, and several bugs stop the main workflow from finishing. Read [Known issues](#known-issues) before you demo it.
+This is a development project, not a production banking system. It has no user login; see [Known limitations](#known-limitations).
 
-- [CONCEPTS.md](CONCEPTS.md): the concepts behind the project, interview questions and resume points
-- [frontend/README.md](frontend/README.md): console details
+## Architecture
 
-## Services
+```
+                 +------------------+
+                 | frontend console |
+                 |      :5173       |
+                 +--------+---------+
+                          |
+                 +--------v---------+
+                 |   api-gateway    |  routing, rate limit (Redis)
+                 |      :8080       |
+                 +--+-----+------+--+
+                    |     |      |
+        +-----------+     |      +------------+
+        |                 |                   |
++-------v-------+  +------v--------+  +-------v-------+
+|    account    |  |  transaction  |  |    payment    |
+|     :8081     |<-+     :8082     |  |     :8083     +--> Razorpay
+|     MySQL     |  | MySQL, Redis  |  |     MySQL     |
++-------+-------+  +------+--------+  +-------+-------+
+        |                 |                   |
+========+=================+===================+======== Kafka
+        |                                     |
++-------+-------+                     +-------+-------+
+|     fraud     |                     | notification  |
+|     :8084     |                     |     :8085     |
+|     Redis     |                     | writes to log |
++---------------+                     +---------------+
+```
 
-| Service | Port | Responsibility | Needs |
-|---|---|---|---|
-| `api-gateway` | 8080 | Routes account, transaction and payment calls; rate limits by client IP | Redis |
-| `account-service` | 8081 | Accounts, balances, block, deduct, credit | MySQL, Kafka |
-| `transaction-service` | 8082 | Transfers, sent history, OTP verification | MySQL, Kafka, Redis, account-service |
-| `payment-service` | 8083 | Razorpay orders and webhook | MySQL, Kafka, Razorpay |
-| `fraud-detection-service` | 8084 | Fraud rules on transfers; no REST API | Kafka, Redis, account-service |
-| `notification-service` | 8085 | Writes alerts to its log; sends no email or SMS; no REST API | Kafka |
-| `frontend` | 5173 | Testing and demo console | Node.js |
+The transaction service calls the account service directly to debit and refund. The fraud service also calls it, to read the balance. Fraud and notification have no REST API.
+
+## How a transfer works
+
+```
+POST /transfer
+      |
+      v
+ save PENDING --> debit sender --> refused? --> FAILED (no money moved)
+                       |
+                       v
+                  PROCESSING --> fraud check
+                                   |     |
+                         clean     |     |   suspicious
+               +-------------------+     +---------+
+               v                                   v
+           COMPLETED                     PENDING_VERIFICATION
+               ^                                   |
+               |            right OTP              |
+               +-----------------------------------+
+               |                                   | wrong or expired OTP
+               v                                   v
+       receiver credited               FLAGGED, sender refunded
+                                  (wrong OTP also blocks the sender)
+```
+
+A transfer is suspicious if any of these is true:
+
+- the account made more than 5 transfers in 60 seconds
+- the amount is over 5 times the account's running average
+- the amount is over 90% of the balance
+
+If a service crashes or is down, a recovery job retries unfinished debits and refunds. It also refunds transfers whose OTP expired or whose fraud check took over 10 minutes.
 
 ## Prerequisites
 
 - Java 17
 - Node.js 20.18 or later in the 20.x line, or 22 and above
-- Docker with Compose, for MySQL, Redis, Zookeeper and Kafka
-- Razorpay **test-mode** keys, only if you want to create payment orders
+- Docker with Compose
+- Razorpay **test-mode** keys, only for payment orders
 
-Each service has its own Maven wrapper, so Maven itself is not required.
+Maven is not needed; each service has its own wrapper.
 
-## Start everything
+## Run it
 
-> The backend steps below come from reading the configuration. They have not been run end to end.
+> These steps come from the configuration. The complete system has not been run end to end yet.
 
-### 1. Infrastructure
+### 1. Settings
 
-From the repository root:
+```bash
+cp .env.example .env
+```
+
+Replace every `change_me` in `.env`. Git ignores this file, so never put real values in `.env.example`.
+
+| Variable | Needed | Purpose |
+|---|---|---|
+| `MYSQL_ROOT_PASSWORD` | Yes | MySQL administrator password |
+| `DB_PASSWORD` | Yes | Password of the MySQL user `fds_app` |
+| `RAZORPAY_KEY_ID`, `RAZORPAY_KEY_SECRET` | For payment orders | Razorpay test keys |
+| `RAZORPAY_WEBHOOK_SECRET` | For real webhooks | Checks that a webhook came from Razorpay |
+| `RAZORPAY_ALLOW_UNSIGNED_WEBHOOKS` | No | `true` accepts unsigned webhooks when no secret is set. Local testing only |
+| `DB_USERNAME` | No | Default `fds_app` |
+| `ACCOUNT_SERVICE_URL` | No | Default `http://localhost:8081` |
+
+Spring's own variables also work, for example `SPRING_KAFKA_BOOTSTRAP_SERVERS`, `SPRING_DATA_REDIS_PORT` and `SPRING_DATASOURCE_URL`.
+
+### 2. MySQL, Redis and Kafka
 
 ```bash
 docker compose up -d
 docker compose ps
 ```
 
-This uses ports 3306, 6379 and 9092. Check that they are free first.
+This uses ports 3306, 6379 and 9092, which must be free. The first start creates the three databases and the `fds_app` user.
 
-### 2. Environment variables
-
-The services log in to MySQL as `fds_app`, but Compose creates only the `root` user. Environment variables override the YAML files, so you can fix this without editing them:
-
-```bash
-export SPRING_DATASOURCE_USERNAME=root
-export SPRING_DATASOURCE_PASSWORD=root          # local Compose value only
-export ACCOUNT_SERVICE_URL=http://localhost:8081
-export RAZORPAY_KEY_ID=rzp_test_your_key_id
-export RAZORPAY_KEY_SECRET=your_test_key_secret
-```
-
-| Variable | Used by | Purpose |
-|---|---|---|
-| `SPRING_DATASOURCE_USERNAME`, `SPRING_DATASOURCE_PASSWORD` | account, transaction, payment | MySQL login |
-| `SPRING_DATASOURCE_URL` | account, transaction, payment | Only if MySQL is elsewhere. Each service has its own database, so set it per terminal |
-| `SPRING_KAFKA_BOOTSTRAP_SERVERS` | all except the gateway | Kafka address; default `localhost:9092` |
-| `SPRING_DATA_REDIS_HOST`, `SPRING_DATA_REDIS_PORT` | gateway, transaction, fraud | Redis address; default `localhost:6379` |
-| `ACCOUNT_SERVICE_URL` | transaction, fraud | Account service address. Set it for fraud, whose YAML default has the wrong port |
-| `RAZORPAY_KEY_ID`, `RAZORPAY_KEY_SECRET` | payment | Razorpay test keys |
-| `RAZORPAY_WEBHOOK_SECRET` | payment | Declared in the YAML, but no code uses it yet |
-| `SERVER_PORT` | any | Change a service's port. The gateway's route targets are fixed in its YAML |
-
-Always set your own Razorpay keys: without them the service falls back to the ones committed in its YAML. Never put a Razorpay secret in `frontend/`.
+If you ran an older version of this project, its `mysql-data` volume keeps the old passwords. Create `fds_app` by hand, or run `docker compose down -v` to start again. That command **deletes all data** in the volume.
 
 ### 3. Backend services
 
-Use one terminal per service, with the variables above set in each. Start `account-service` first:
+Use one terminal per service, starting with `account-service`. From the repository root:
 
 ```bash
+set -a; . ./.env; set +a
 cd account-service && ./mvnw spring-boot:run
 ```
 
-Repeat for `transaction-service`, `fraud-detection-service`, `notification-service`, `payment-service` and `api-gateway`. On Windows use `mvnw.cmd`. The databases and their tables are created on first start.
-
-Check a service:
+Repeat for `transaction-service`, `fraud-detection-service`, `notification-service`, `payment-service` and `api-gateway`. Check one with:
 
 ```bash
 curl http://localhost:8081/actuator/health
@@ -92,41 +135,46 @@ npm ci
 npm run dev
 ```
 
-Open <http://localhost:5173>. The console opens even with no backend running, and then reports each service as unreachable.
+Open <http://localhost:5173> and choose **Guided transfer** for the whole flow. If it asks for an OTP, read it from the `notification-service` log. To trigger an OTP, send more than 90% of the sender's balance.
 
-The console has:
-
-- **Overview:** all six services, their addresses, and a health check for each
-- **A form for each of the 12 endpoints**, showing the full request and response, including headers and elapsed time
-- **Guided transfer:** creates two accounts, sends money, follows the status, asks for an OTP if one is needed, then compares balances
-- **History** of this session's requests, and the **known issues**
-
-Account, transaction and payment calls go through the gateway by default. You can switch to calling the services directly, and every request is labelled with the route it used.
-
-The webhook form is for testing only: it changes a payment's stored status although no money moves. An order with status `CREATED` has not been paid.
-
-To use other addresses or ports, copy `frontend/.env.example` to `frontend/.env`. Calls pass through Vite's proxy, so use `npm run dev`, or `npm run build` followed by `npm run preview`. Hosting the built files elsewhere will not work without a proxy.
+The console also has a form for each endpoint, health checks and request history. To change its addresses or port, see [frontend/README.md](frontend/README.md).
 
 ## API
 
-Use `http://localhost:8080` (gateway) or the service's own port. The gateway allows about 10 requests a second for accounts and transactions and 5 for payments; above that it returns `429`.
+Base URL: `http://localhost:8080`, except where marked.
 
 | Method | Path | Input | Success |
 |---|---|---|---|
 | POST | `/api/v1/accounts` | JSON: `accountHolderName`, `email`, `phone`, `accountType`, `initialDeposit` | 201, account |
 | GET | `/api/v1/accounts/{accountNumber}` | | 200, account |
-| GET | `/api/v1/accounts/{accountNumber}/balance` | | 200, a bare number |
+| GET | `/api/v1/accounts/{accountNumber}/balance` | | 200, a number |
 | PUT | `/api/v1/accounts/{accountNumber}/block` | | 200, text |
-| PUT | `/api/v1/accounts/{accountNumber}/deduct` | query: `amount` | 200, text |
-| PUT | `/api/v1/accounts/{accountNumber}/credit` | query: `amount` | 200, text |
-| POST | `/api/v1/transactions/transfer` | JSON: `senderAccountNumber`, `receiverAccountNumber`, `amount`, optional `description` | 201, transaction |
+| PUT | `/api/v1/accounts/{accountNumber}/deduct` | query: `amount`, optional `operationId` | 200, text. **Port 8081 only** |
+| PUT | `/api/v1/accounts/{accountNumber}/credit` | query: `amount`, optional `operationId` | 200, text. **Port 8081 only** |
+| POST | `/api/v1/transactions/transfer` | JSON: `senderAccountNumber`, `receiverAccountNumber`, `amount`, optional `description` | 201, or 202 if the debit is not confirmed yet |
 | GET | `/api/v1/transactions/{transactionId}` | | 200, transaction |
 | GET | `/api/v1/transactions/account/{accountNumber}` | | 200, sent transfers, newest first |
-| POST | `/api/v1/transactions/{transactionId}/verify` | query: `otp` | Currently always fails |
+| POST | `/api/v1/transactions/{transactionId}/verify` | query: `otp` (6 digits) | 200, transaction |
 | POST | `/api/v1/payments/create-order` | JSON: `accountNumber`, `amount`, optional `description` | 201, order |
-| POST | `/api/v1/payments/webhook` | Razorpay event JSON | 200, text, even if nothing was updated |
+| POST | `/api/v1/payments/webhook` | Razorpay event, `X-Razorpay-Signature` header | 200, text |
 
-`accountType` is `SAVINGS`, `CURRENT` or `FIXED`. There is no unblock, no payment lookup, and no fraud or notification endpoint. Invalid bodies return `400`; other failures, including "account not found", return a generic `500`.
+- `accountType` is `SAVINGS`, `CURRENT` or `FIXED`. Savings accounts can send 100,000 a day, the others 500,000.
+- `deduct` and `credit` are internal steps of a transfer, so the gateway does not route them. Repeating a call with the same `operationId` does not move money twice.
+- After a transfer, read its status: `201` means accepted, not completed. After `verify`, check the status too: a wrong OTP also returns `200`, with status `FLAGGED`.
+- An order with status `CREATED` has not been paid.
+- Too many requests return `429`. The limit is 10 a second per client for accounts and transactions, and 5 for payments, with short bursts of twice that.
+
+Errors look like this:
+
+```json
+{
+  "status": 422,
+  "detail": "Insufficient balance for account 012345678901",
+  "code": "INSUFFICIENT_BALANCE"
+}
+```
+
+Example:
 
 ```bash
 curl -X POST http://localhost:8080/api/v1/accounts \
@@ -138,48 +186,14 @@ curl -X POST http://localhost:8080/api/v1/transactions/transfer \
   -d '{"senderAccountNumber":"<sender>","receiverAccountNumber":"<receiver>","amount":500,"description":"Demo"}'
 ```
 
-## How a transfer is meant to work
-
-1. `transaction-service` deducts the amount from the sender, saves the transfer as `PROCESSING` and publishes `transaction.initiated`.
-2. `fraud-detection-service` checks for more than 5 transfers in 60 seconds, an amount over 5 times the running average, or an amount over 90% of the balance.
-3. A clean transfer becomes `COMPLETED`, and `account-service` credits the receiver shortly after.
-4. A suspicious transfer becomes `PENDING_VERIFICATION` and gets an OTP that is valid for 5 minutes. The right OTP completes it. A wrong one refunds the sender, marks the transfer `FLAGGED` and blocks the sender's account. An expired one refunds the sender when it is submitted.
-
-**Today it stops after step 1:** the sender is debited, the transfer stays `PROCESSING`, and the receiver is never credited.
-
-## Known issues
-
-These were found by reading the code, and none are fixed yet.
-
-**Blocking the workflow**
-
-- **Fraud check never runs.** `FraudDetectionEventConsumer` has no `@KafkaListener`.
-- **Fraud check would fail if it ran.** `FraudDetectionService` reads `accountNumber` but the event sends `senderAccountNumber`, and it casts a numeric amount to a string. Its account-service URL also defaults to port 8001 instead of 8081.
-- **Receiver is never credited.** `AccountEventConsumer` reads `receiverAccount` but the event sends `receiverAccountNumber`. It has the same amount cast problem.
-- **OTP verification always fails.** `TransactionController` maps `{transactionIdr}` but expects `transactionId`.
-- **OTP is never shown.** `NotificationService.consumeOtpGenerated` formats its message without arguments, which throws.
-- **Payment alerts are never received.** `payment-service` publishes `Payment.completed` and `Payment.failed`; `notification-service` listens for `payment.completed` and `payment.failed`.
-- **Payment orders will probably be rejected.** The currency is sent as `USD/INR`, which is not a valid code. This has not been tried against Razorpay.
-- **MySQL login fails with the default configuration.** Compose does not create `fds_app`; see [Environment variables](#2-environment-variables).
-
-**Security**
-
-- **Credentials are committed.** The MySQL password and a Razorpay key and secret are in the `application.yaml` files and in Git history. Rotate them: deleting the lines is not enough.
-- **Webhook signatures are not checked.** Anyone who can reach the webhook can mark an order as paid.
-- **No endpoint requires a login**, and `deduct` and `credit` accept negative amounts.
-
-**Money safety**
-
-- `verifyOTP` does not check the transfer's status. Once the route is fixed, verifying a completed transfer would refund the sender as well. Fix both together.
-- `processCleanResult` has its duplicate check inverted, so a repeated event would complete a transfer twice.
-- Balance updates have no locking, so concurrent requests can overwrite each other.
-- A transfer does not check that the receiver exists or differs from the sender.
-
 ## Tests
 
+The tests need no MySQL, Kafka, Redis or Razorpay:
+
 ```bash
-cd frontend && npm ci && npm test && npm run build   # needs no backend
-cd account-service && ./mvnw test            # likewise for each service
+cd account-service && ./mvnw test      # the same in each service
+cd frontend && npm ci && npm test && npm run build
 ```
 
-Each backend service has only a context-load test, which checks that the application starts. For the account, transaction and payment services it needs a reachable MySQL. All six services compile with `./mvnw -DskipTests package`; the backend tests have not been run.
+They use an in-memory database and stand-ins for the other systems. They do not prove that the services work together against the real ones.
+
